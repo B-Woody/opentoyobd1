@@ -14,22 +14,23 @@ pub fn panel() -> Block<'static> {
         .border_style(Style::new().fg(Color::Rgb(88, 101, 140)))
 }
 
-/// "TOYOBD1" — ANSI Shadow FIGlet face (6 content rows), generated with pyfiglet.
+/// "OpenTOYOBD1" — ANSI Shadow FIGlet face (6 content rows), generated with pyfiglet.
 pub const FIGLET_TOYOBD1: [&str; 6] = [
-    "████████╗ ██████╗ ██╗   ██╗ ██████╗ ██████╗ ██████╗  ██╗",
-    "╚══██╔══╝██╔═══██╗╚██╗ ██╔╝██╔═══██╗██╔══██╗██╔══██╗███║",
-    "   ██║   ██║   ██║ ╚████╔╝ ██║   ██║██████╔╝██║  ██║╚██║",
-    "   ██║   ██║   ██║  ╚██╔╝  ██║   ██║██╔══██╗██║  ██║ ██║",
-    "   ██║   ╚██████╔╝   ██║   ╚██████╔╝██████╔╝██████╔╝ ██║",
-    "   ╚═╝    ╚═════╝    ╚═╝    ╚═════╝ ╚═════╝ ╚═════╝  ╚═╝",
+    " ██████╗ ██████╗ ███████╗███╗   ██╗████████╗ ██████╗ ██╗   ██╗ ██████╗ ██████╗ ██████╗  ██╗",
+    "██╔═══██╗██╔══██╗██╔════╝████╗  ██║╚══██╔══╝██╔═══██╗╚██╗ ██╔╝██╔═══██╗██╔══██╗██╔══██╗███║",
+    "██║   ██║██████╔╝█████╗  ██╔██╗ ██║   ██║   ██║   ██║ ╚████╔╝ ██║   ██║██████╔╝██║  ██║╚██║",
+    "██║   ██║██╔═══╝ ██╔══╝  ██║╚██╗██║   ██║   ██║   ██║  ╚██╔╝  ██║   ██║██╔══██╗██║  ██║ ██║",
+    "╚██████╔╝██║     ███████╗██║ ╚████║   ██║   ╚██████╔╝   ██║   ╚██████╔╝██████╔╝██████╔╝ ██║",
+    " ╚═════╝ ╚═╝     ╚══════╝╚═╝  ╚═══╝   ╚═╝    ╚═════╝    ╚═╝    ╚═════╝ ╚═════╝ ╚═════╝  ╚═╝",
 ];
 
-/// "TOYOBD1" — Small FIGlet face (leaner, 4 rows), for alongside the van.
-pub const FIGLET_SMALL: [&str; 4] = [
-    " _____ _____   _____  ___ ___  _ ",
-    "|_   _/ _ \\ \\ / / _ \\| _ )   \\/ |",
-    "  | || (_) \\ V / (_) | _ \\ |) | |",
-    "  |_| \\___/ |_| \\___/|___/___/|_|",
+/// "OpenTOYOBD1" — Small FIGlet face (leaner, 5 rows), for alongside the van.
+pub const FIGLET_SMALL: [&str; 5] = [
+    "  ___               _____ _____   _____  ___ ___  _ ",
+    " / _ \\ _ __  ___ _ |_   _/ _ \\ \\ / / _ \\| _ )   \\/ |",
+    "| (_) | '_ \\/ -_) ' \\| || (_) \\ V / (_) | _ \\ |) | |",
+    " \\___/| .__/\\___|_||_|_| \\___/ |_| \\___/|___/___/|_|",
+    "      |_|                                           ",
 ];
 
 /// The big banner as gradient-styled lines (cyan → blue).
@@ -51,11 +52,12 @@ pub fn figlet_lines() -> Vec<Line<'static>> {
 
 /// The small wordmark, tinted cyan, for the dashboard side panel.
 pub fn figlet_small_lines() -> Vec<Line<'static>> {
-    const TINTS: [Color; 4] = [
+    const TINTS: [Color; 5] = [
         Color::Rgb(150, 210, 240),
         Color::Rgb(130, 190, 232),
         Color::Rgb(115, 172, 224),
         Color::Rgb(105, 158, 216),
+        Color::Rgb(98, 148, 208),
     ];
     FIGLET_SMALL
         .iter()

@@ -43,7 +43,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
 
     // --- van ---------------------------------------------------------------
     let van = Paragraph::new(crate::ui::van::van_lines(app))
-        .block(panel().title(" ◈ TOYOBD1 · moon-buggy "));
+        .block(panel().title(" ◈ OpenTOYOBD1 · moon-buggy "));
     f.render_widget(van, rows[0]);
 
     // --- telemetry grid: 3 columns of gauge cells ---------------------------

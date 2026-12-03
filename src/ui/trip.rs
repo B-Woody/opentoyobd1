@@ -157,7 +157,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     );
 }
 
-/// Build a fuel report from a TOYOBD1-TUI (or original app) CSV log.
+/// Build a fuel report from an OpenTOYOBD1 (or original app) CSV log.
 pub fn fuel_report(path: &Path, veh: &Vehicle) -> anyhow::Result<String> {
     let text = std::fs::read_to_string(path)?;
     let mut in_raw = false;

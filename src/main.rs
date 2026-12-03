@@ -1,4 +1,4 @@
-//! toyobd1-tui — terminal diagnostics for Toyota OBD1 (ZF-Scantools adapter).
+//! OpenTOYOBD1 — terminal diagnostics for Toyota OBD1 (ZF-ScanTools adapter).
 //!
 //! Run with `--mock` to play with the simulator (no car needed).
 
@@ -22,9 +22,9 @@ use transport::{MockTransport, RfcommTransport, Transport, TransportEvent};
 
 #[derive(Parser)]
 #[command(
-    name = "toyobd1-tui",
+    name = "opentoyobd1",
     version,
-    about = "Toyota OBD1 diagnostics in your terminal (ZF-Scantools adapter)",
+    about = "Toyota OBD1 diagnostics in your terminal (ZF-ScanTools adapter)",
     long_about = None
 )]
 struct Cli {

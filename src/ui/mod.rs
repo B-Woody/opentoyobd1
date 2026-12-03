@@ -196,7 +196,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         "—".into()
     };
     let left = Line::from(vec![
-        Span::styled(" TOYOBD1-TUI ", Style::new().fg(Color::Yellow).bold()),
+        Span::styled(" OpenTOYOBD1 ", Style::new().fg(Color::Yellow).bold()),
         Span::raw(" "),
         conn,
         Span::raw(format!(" {device} ")),

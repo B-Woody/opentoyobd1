@@ -68,7 +68,7 @@ reason your 1998 HiAce should be less instrumented than a Tesla.
 
 - Anything that can open a Classic Bluetooth **SPP (RFCOMM)** socket. On Linux this is
   built into BlueZ. No BLE, no pairing dance beyond the usual trust/allow.
-- This repo's Rust implementation (`toyobd1-tui`) is a complete reference — but the
+- This repo's Rust implementation (**OpenTOYOBD1**) is a complete reference — but the
   protocol below is language-agnostic. A [minimal Python reader](examples/minimal_reader.py)
   ships alongside this guide.
 
@@ -683,4 +683,4 @@ computer, a diesel HiAce glow-plug watcher, a CAN-bridge for your classic — pu
 on GitHub so the next person with a 30-year-old Toyota finds it in five minutes
 instead of five weeks.
 
-*— the crew behind `toyobd1-tui`*
+*— the crew behind OpenTOYOBD1. Huge thanks to ZF-ScanTools — none of this exists without them.*

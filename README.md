@@ -1,15 +1,15 @@
-# toyobd1-tui
+# OpenTOYOBD1
 
-**Toyota OBD1 diagnostics in your terminal.** For 1990s Toyotas, a ZF-Scantools-style
+**Toyota OBD1 diagnostics in your terminal.** For 1990s Toyotas, a ZF-ScanTools-style
 Bluetooth dongle, and a laptop you can make look *extremely* cool at the servo.
 
 ```
-████████╗ ██████╗ ██╗   ██╗ ██████╗ ██████╗ ██████╗  ██╗
-╚══██╔══╝██╔═══██╗╚██╗ ██╔╝██╔═══██╗██╔══██╗██╔══██╗███║
-   ██║   ██║   ██║ ╚████╔╝ ██║   ██║██████╔╝██║  ██║╚██║
-   ██║   ██║   ██║  ╚██╔╝  ██║   ██║██╔══██╗██║  ██║ ██║
-   ██║   ╚██████╔╝   ██║   ╚██████╔╝██████╔╝██████╔╝ ██║
-   ╚═╝    ╚═════╝    ╚═╝    ╚═════╝ ╚═════╝ ╚═════╝  ╚═╝
+ ██████╗ ██████╗ ███████╗███╗   ██╗████████╗ ██████╗ ██╗   ██╗ ██████╗ ██████╗ ██████╗  ██╗
+██╔═══██╗██╔══██╗██╔════╝████╗  ██║╚══██╔══╝██╔═══██╗╚██╗ ██╔╝██╔═══██╗██╔══██╗██╔══██╗███║
+██║   ██║██████╔╝█████╗  ██╔██╗ ██║   ██║   ██║   ██║ ╚████╔╝ ██║   ██║██████╔╝██║  ██║╚██║
+██║   ██║██╔═══╝ ██╔══╝  ██║╚██╗██║   ██║   ██║   ██║  ╚██╔╝  ██║   ██║██╔══██╗██║  ██║ ██║
+╚██████╔╝██║     ███████╗██║ ╚████║   ██║   ╚██████╔╝   ██║   ╚██████╔╝██████╔╝██████╔╝ ██║
+ ╚═════╝ ╚═╝     ╚══════╝╚═╝  ╚═══╝   ╚═╝    ╚═════╝    ╚═╝    ╚═════╝ ╚═════╝ ╚═════╝  ╚═╝
 ```
 
 ```
@@ -25,16 +25,11 @@ Bluetooth dongle, and a laptop you can make look *extremely* cool at the servo.
 ```
 
 <p align="center">
-  <img src="docs/screenshot-dashboard.png" width="49%" alt="dashboard — animated van + live telemetry">
-  <img src="docs/screenshot-graphs.png" width="49%" alt="graphs — multi-series overlay">
-  <img src="docs/screenshot-trip.png" width="49%" alt="trip computer &amp; fuel economy">
-  <img src="docs/screenshot-diag.png" width="49%" alt="diagnostics — fault codes &amp; ECU LEDs">
+  <img src="docs/screenshot-dashboard.png" width="760" alt="OpenTOYOBD1 — the animated van and live telemetry">
 </p>
 
-<p align="center"><em>Captured from the real app in mock mode — colours, FIGlet wordmark and all.
-The art above is what it looks like in a plain terminal with the colour switched off.</em></p>
-
-![help overlay — the searchable field guide](docs/screenshot-help.png)
+<p align="center"><em>Captured from the real app in mock mode — the art above is what it looks
+like in a plain terminal with the colour switched off.</em></p>
 
 Yes, that's a little ASCII van with spinning wheels, exhaust puffs and suspension
 bounce (moon-buggy style). It accelerates with your RPM, gets smokier under throttle,
@@ -178,6 +173,19 @@ of reverse-engineering for five weeks.
 - [`tools/analysis/`](tools/analysis) — the raw reverse-engineering notes
 - [`src/proto/`](src/proto) — the Rust implementation, with unit tests
 
+## Credit where it's due
+
+**None of this exists without [ZF-ScanTools](https://zf-scantools.com/).** Their
+**TOYOBD1** Android app and **TOYOCOM / OBD1READ** adapters are the reason a 90s Toyota
+can have modern diagnostics at all — they kept this corner of the scene alive for cars
+the rest of the industry forgot, and their app is still the reference implementation for
+everything written in [`docs/`](docs/). This project is an open-source love letter to
+that work: same dongles, same cars, documented so the knowledge can't be lost again.
+
+Thank you for making such a genuinely awesome tool for our old Toyotas. If you have an
+Android phone and one of these readers, do yourself a favour and install the original:
+**[TOYOBD1 on Google Play](https://play.google.com/store/apps/details?id=zfapps.toyobd1)**.
+
 ## Development
 
 ```console
@@ -200,6 +208,10 @@ deserves an instrument cluster that moonwalks.
 
 **Is this as fast as a Supra?** No. It is, however, faster than typing `error code 42`
 into a forum search in 2004.
+
+**Why "Open"?** Because the original TOYOBD1 app is closed source, and this class of
+hardware deserves to outlive it. Same protocol, your terminal, fully documented — and
+all the credit for cracking it stays with ZF-ScanTools (see above).
 
 **License?** MIT — see [LICENSE](LICENSE). Hack away; that was the whole point of
 writing all this down.

@@ -53,7 +53,7 @@ impl CsvLogger {
             .truncate(true)
             .open(&path)?;
         let mut w = BufWriter::new(f);
-        writeln!(w, "\"TOYOBD1-TUI\",\"log\",\"1.0\"")?;
+        writeln!(w, "\"OpenTOYOBD1\",\"log\",\"1.0\"")?;
         writeln!(w, "\"vehicle\",\"{}\"", esc(&meta.vehicle))?;
         writeln!(w, "\"adapter\",\"{}\"", esc(&meta.mac))?;
         writeln!(w, "\"started\",\"{}\"", fmt_ts(chrono::Local::now()))?;

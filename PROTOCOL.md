@@ -3,7 +3,7 @@
 Reverse-engineered from **TOYOBD1** (`zfapps.toyobd1` by ZF-Scantools, versionName `2026-08-21`,
 versionCode 222), decompiled from the APK's `classes.dex` with jadx 1.5.7. Selected findings were
 additionally verified against raw DEX bytecode with androguard. This is the implementation
-contract for `toyobd1-tui`.
+contract for **OpenTOYOBD1**.
 
 * Full detail with per-claim code quotes: `tools/analysis/01-frame-codec.md` (framing & readers),
   `02-commands.md` (command catalog), `03-gauges-formulas.md` (value math), `04-trip-fuel-dtc-config.md`

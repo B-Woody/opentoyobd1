@@ -132,7 +132,7 @@ pub fn van_lines(app: &App) -> Vec<Line<'static>> {
     // van rows + FIGlet wordmark riding alongside (rows 1-4)
     let figlet = crate::ui::art::figlet_small_lines();
     for (y, row) in rows.iter().enumerate() {
-        let with_figlet = (1..=4).contains(&y);
+        let with_figlet = (1..=5).contains(&y);
         let mut spans = spans_from_row(row, !with_figlet);
         if with_figlet {
             spans.push(Span::raw("   "));
