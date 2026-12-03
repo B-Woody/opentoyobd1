@@ -39,7 +39,7 @@ It does not change any gauge scaling (see [Open questions](#open-questions)).
 
 ## Diagnosis connector
 
-Engine bay, black connector, part **A219** (pub. 67402-01 p. 3A-12):
+At the **front passenger's feet** (pub. 62582 p. 0-7), black connector, part **A219** (pub. 67402-01 p. 3A-12). The lid labels the data pin **VF1**:
 
 | Pin | Name | Wire colour | Engine computer pin |
 | --- | --- | --- | --- |
@@ -48,7 +48,7 @@ Engine bay, black connector, part **A219** (pub. 67402-01 p. 3A-12):
 | 8 | **TE1** | blue-yellow | B-7 |
 | 9 | **TE2** | blue-white | B-15 |
 | 12 | **+B** (battery) | black-red | — |
-| 13 | **VF** (data out) | yellow-green | B-8 |
+| 13 | **VF1** (data out) | yellow-green | B-8 (VF) |
 
 TE1, TE2, VF and E1 run through inline connector DA10 (its pins 4, 5, 10, 11)
 on the way to the computer. Toyota warns that jumping the wrong pair can damage
