@@ -1,0 +1,51 @@
+# GitHub Actions CI — runs on GitHub's own machines ("runners") every time you
+# push to main or open a pull request. There's nothing to install: GitHub reads
+# this file, boots a fresh Ubuntu VM, and runs the steps below in order.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # also lets you trigger a run by hand from the Actions tab
+
+# If you push twice in quick succession, cancel the older run — saves CI minutes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test · fmt · clippy
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout is a reusable plugin ("action"): it clones your repo
+      # into the VM. Most actions you'll see are either actions/* (by GitHub)
+      # or third-party ones like the two below.
+      - uses: actions/checkout@v4
+
+      # Installs the latest stable Rust plus the two extra tools we gate on.
+      # This is the community-standard action for toolchain setup.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # Caches compiled dependencies between runs (keyed on Cargo.lock), so a
+      # warm CI run takes ~1 minute instead of recompiling everything from
+      # scratch (~5+ minutes).
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Lints (warnings are errors)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Python reference reader tests
+        run: python3 -m unittest discover -s docs/examples

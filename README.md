@@ -1,5 +1,7 @@
 # OpenTOYOBD1
 
+[![CI](https://github.com/B-Woody/opentoyobd1/actions/workflows/ci.yml/badge.svg)](https://github.com/B-Woody/opentoyobd1/actions/workflows/ci.yml)
+
 **Toyota OBD1 diagnostics in your terminal.** For 1990s Toyotas, a ZF-ScanTools-style
 Bluetooth dongle, and a laptop you can make look *extremely* cool at the servo.
 
@@ -59,6 +61,36 @@ A Linux terminal dashboard for compatible pre-OBD-II Toyota readers:
   estimates economy only where both speed and fuel were measured. Android import is a
   format target, not a tested result; see [CSV details](docs/PROTOCOL-GUIDE.md#13-csv-log-format-interoperability).
 - Auto-reconnect, keep-alive pings (native readers), and RFCOMM transport — the works.
+
+## The dongle, explained (and how to get one)
+
+The reader itself is a little Bluetooth translator box: a few **bare wires** on one
+end that land on your Toyota's pre-OBD-II diagnostic connector, a Classic Bluetooth
+serial port on the other. It isn't a computer — it's a microcontroller with a radio
+whose whole job is repeating what the ECU says, in one of two dialects this app
+speaks:
+
+| Generation | Personality | In this app |
+|---|---|---|
+| TOYOCOM / TOYOSRS ("native") | framed binary + CRC, chatty, pingable | `--protocol native` (the default) |
+| OBD1READ ("type 1") | 13-byte records, mute and mysterious | `--protocol type1` |
+
+**Getting one:** [ZF-ScanTools' web store](https://zf-scantools.com/) sells them —
+look for the **OBD1READ**, historically shipped "with bare wires" (you attach your
+own connector — soldering is part of the fun). Around US$70 when we last looked, and
+stock comes and goes, so patience is part of the shopping experience. Check
+compatibility before ordering — connector shape, wire count and ECU support are
+model-specific — and note that a generic ELM327 dongle is *not* one of these
+(different protocol, not supported).
+
+**Making one:** the reader side is the easy bit, because this repo documents
+everything the box must emit: framing, commands, every sensor conversion. If you
+can get an ESP32-class board talking to the diagnostic line the way the vendor
+hardware does, speaking the documented frames over Bluetooth is straightforward.
+The electrical side (car to reader) is deliberately out of scope here — that's
+service manual and forum territory — but the moment your gadget emits the frames,
+this app and the [Python example](docs/examples/minimal_reader.py) will happily
+talk to it.
 
 ## Quick start
 
@@ -186,6 +218,10 @@ $ python3 tools/pty_check.py ./target/debug/toyobd1-tui --mock   # headless rend
 
 The `--seed N` flag makes the simulator deterministic, so you can reproduce "that one
 time the van's coolant warning flashed."
+
+On every push and pull request, the same checks run automatically in
+[GitHub Actions](.github/workflows/ci.yml) — green tick or red cross on each commit,
+no local setup required.
 
 ## FAQ
 
