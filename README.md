@@ -4,21 +4,37 @@
 Bluetooth dongle, and a laptop you can make look *extremely* cool at the servo.
 
 ```
-                        ____________________________
-                 ______/                            \
-         ______ /         T O Y O B D 1               \
-  ·oO*  |    |   ___                                |
-        |    |  |   |     HiAce Super Custom          |
-        |    |__|___|________________________________|
-        |____________________________________________|
-           (|)                     (|)
-      33 km/h   2925 rpm   ECT  21°C
+████████╗ ██████╗ ██╗   ██╗ ██████╗ ██████╗ ██████╗  ██╗
+╚══██╔══╝██╔═══██╗╚██╗ ██╔╝██╔═══██╗██╔══██╗██╔══██╗███║
+   ██║   ██║   ██║ ╚████╔╝ ██║   ██║██████╔╝██║  ██║╚██║
+   ██║   ██║   ██║  ╚██╔╝  ██║   ██║██╔══██╗██║  ██║ ██║
+   ██║   ╚██████╔╝   ██║   ╚██████╔╝██████╔╝██████╔╝ ██║
+   ╚═╝    ╚═════╝    ╚═╝    ╚═════╝ ╚═════╝ ╚═════╝  ╚═╝
 ```
 
-![toyobd1-tui dashboard — captured from the app running in mock mode](docs/screenshot.png)
+```
+    ████████████████████████████████████╲
+    █████████│████████│████████│█████████╲
+    █████████│████████│████████│██████████╲
+    █───────────────────────│──────────────█
+    █▐██████████████████████│▪██████████████
+·oO*█▐████▄▄▄▄██████████████│███▄▄▄▄██████▫█
+  █████████○○████████████████████○○███████████
+          ▀▀▀▀                  ▀▀▀▀
+      33 km/h   2925 rpm   ECT  20°C
+```
 
-*(That one's the real thing — vroom, etc. The art above is what it looks like in a plain`
-`terminal with the colours off.)*
+<p align="center">
+  <img src="docs/screenshot-dashboard.png" width="49%" alt="dashboard — animated van + live telemetry">
+  <img src="docs/screenshot-graphs.png" width="49%" alt="graphs — multi-series overlay">
+  <img src="docs/screenshot-trip.png" width="49%" alt="trip computer &amp; fuel economy">
+  <img src="docs/screenshot-diag.png" width="49%" alt="diagnostics — fault codes &amp; ECU LEDs">
+</p>
+
+<p align="center"><em>Captured from the real app in mock mode — colours, FIGlet wordmark and all.
+The art above is what it looks like in a plain terminal with the colour switched off.</em></p>
+
+![help overlay — the searchable field guide](docs/screenshot-help.png)
 
 Yes, that's a little ASCII van with spinning wheels, exhaust puffs and suspension
 bounce (moon-buggy style). It accelerates with your RPM, gets smokier under throttle,

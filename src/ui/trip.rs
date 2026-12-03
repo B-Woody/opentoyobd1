@@ -2,12 +2,12 @@
 
 use crate::app::App;
 use crate::config::{FuelMode, Vehicle};
-use crate::ui::UiState;
+use crate::ui::{UiState, panel};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use std::path::Path;
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
@@ -126,7 +126,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     )));
 
     f.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" trip computer ")),
+        Paragraph::new(lines).block(panel().title(" trip computer ")),
         cols[0],
     );
 
@@ -150,7 +150,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     };
     f.render_widget(
         Paragraph::new(report_lines)
-            .block(Block::bordered().title(" logged-data report "))
+            .block(panel().title(" logged-data report "))
             .wrap(Wrap { trim: false })
             .scroll((ui.import_scroll, 0)),
         cols[1],

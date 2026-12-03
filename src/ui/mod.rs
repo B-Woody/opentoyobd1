@@ -1,11 +1,14 @@
 //! TUI layer — tabs, layout, key handling, popups, shared formatting.
 
+pub mod art;
 pub mod dashboard;
 pub mod diag;
 pub mod graphs;
 pub mod help;
 pub mod trip;
 pub mod van;
+
+pub use art::panel;
 
 use crate::app::{App, ConnState};
 use crate::config::Config;
@@ -16,7 +19,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Tabs};
+use ratatui::widgets::{Clear, Paragraph, Tabs};
 
 // ---------------------------------------------------------------------------
 // State
@@ -273,7 +276,7 @@ fn draw_inspect(f: &mut Frame, app: &App, code: GaugeCode, ui: &UiState, area: R
     f.render_widget(Clear, rect);
     let p = dashboard::inspect_paragraph(app, code)
         .block(
-            Block::bordered()
+            panel()
                 .border_style(Style::new().fg(Color::Yellow))
                 .title(" inspect sensor — ↑↓ scroll, Esc closes "),
         )
@@ -324,7 +327,7 @@ fn draw_scanner(f: &mut Frame, area: Rect, ui: &UiState) {
     }
     f.render_widget(
         Paragraph::new(lines).block(
-            Block::bordered()
+            panel()
                 .border_style(Style::new().fg(Color::Yellow))
                 .title(" connect to adapter "),
         ),

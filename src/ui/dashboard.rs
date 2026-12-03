@@ -2,12 +2,12 @@
 
 use crate::app::App;
 use crate::proto::opcodes::GaugeCode;
-use crate::ui::{UiState, bar_ratio, cell_style, fmt_value, value_bounds};
+use crate::ui::{UiState, bar_ratio, cell_style, fmt_value, panel, value_bounds};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Gauge, Paragraph, Sparkline, Wrap};
+use ratatui::widgets::{Gauge, Paragraph, Sparkline, Wrap};
 
 /// The dashboard cells, in focus order (↑/↓/←/→ or hjkl to move, Enter = inspect).
 pub const CELLS: &[GaugeCode] = &[
@@ -35,7 +35,7 @@ const SPARKS: &[GaugeCode] = &[
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     let rows = Layout::vertical([
-        Constraint::Length(11), // van
+        Constraint::Length(13), // van
         Constraint::Min(9),     // telemetry grid
         Constraint::Length(7),  // sparklines
     ])
@@ -43,7 +43,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
 
     // --- van ---------------------------------------------------------------
     let van = Paragraph::new(crate::ui::van::van_lines(app))
-        .block(Block::bordered().title(" moon-buggy "));
+        .block(panel().title(" ◈ TOYOBD1 · moon-buggy "));
     f.render_widget(van, rows[0]);
 
     // --- telemetry grid: 3 columns of gauge cells ---------------------------
@@ -92,7 +92,7 @@ fn draw_cell(f: &mut Frame, area: Rect, app: &App, ui: &UiState, code: GaugeCode
     };
     let title = format!(
         "{} {} ",
-        if selected { "▸" } else { " " },
+        if selected { "▶" } else { " " },
         ch.map(|c| c.name).unwrap_or("?")
     );
     let ratio = ch.map(|c| bar_ratio(code, c.value)).unwrap_or(0.0);
@@ -112,7 +112,7 @@ fn draw_cell(f: &mut Frame, area: Rect, app: &App, ui: &UiState, code: GaugeCode
     let stale = ch.map(|c| !c.fresh(app.t, 3.0)).unwrap_or(true);
 
     let gauge = Gauge::default()
-        .block(Block::bordered().title(Span::styled(title, title_style)))
+        .block(panel().title(Span::styled(title, title_style)))
         .gauge_style(cell_style(app, code, stale))
         .ratio(ratio)
         .label(Span::styled(
@@ -139,7 +139,7 @@ fn draw_spark(f: &mut Frame, area: Rect, app: &App, code: GaugeCode) {
         .unwrap_or_default();
 
     let spark = Sparkline::default()
-        .block(Block::bordered().title(format!(" {name} ")))
+        .block(panel().title(format!(" {name} ")))
         .data(&data)
         .style(Style::new().fg(cell_style(app, code, false).fg.unwrap_or(Color::Green)));
     f.render_widget(spark, area);

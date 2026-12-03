@@ -2,19 +2,19 @@
 
 use crate::app::App;
 use crate::guide;
-use crate::ui::{UiState, centered, keybind_lines};
+use crate::ui::{UiState, art, centered, keybind_lines};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 pub fn draw(f: &mut Frame, app: &App, ui: &UiState, full: Rect) {
     let _ = app;
     let area = centered(full, 90, 85);
     f.render_widget(Clear, area);
 
-    let block = Block::bordered()
+    let block = crate::ui::panel()
         .border_style(Style::new().fg(Color::Yellow))
         .title(Span::styled(
             " field guide — type to search, ↑↓ scroll, Esc closes ",
@@ -40,6 +40,10 @@ pub fn draw(f: &mut Frame, app: &App, ui: &UiState, full: Rect) {
         ),
         Span::styled("█", Style::new().fg(Color::Green)),
     ]));
+    lines.push(Line::from(""));
+
+    // FIGlet wordmark
+    lines.extend(art::figlet_lines());
     lines.push(Line::from(""));
 
     // keybindings block

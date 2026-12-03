@@ -4,12 +4,12 @@ use crate::app::App;
 use crate::dtc;
 use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
-use crate::ui::UiState;
+use crate::ui::{UiState, panel};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Paragraph, Wrap};
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     let cols = Layout::horizontal([Constraint::Min(44), Constraint::Length(46)]).split(area);
@@ -66,7 +66,8 @@ fn draw_cel_log(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     )));
 
     let para = Paragraph::new(lines)
-        .block(Block::bordered().title(" fault codes (CEL) "))
+        .block(panel().title(" fault codes (CEL) "))
+        .wrap(Wrap { trim: true })
         .scroll((ui.diag_scroll, 0));
     f.render_widget(para, area);
 }
@@ -146,7 +147,9 @@ fn draw_leds(f: &mut Frame, area: Rect, app: &App) {
     )));
 
     f.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" indicator LEDs ")),
+        Paragraph::new(lines)
+            .block(panel().title(" indicator LEDs "))
+            .wrap(Wrap { trim: true }),
         area,
     );
 }

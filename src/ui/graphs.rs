@@ -5,13 +5,13 @@
 
 use crate::app::App;
 use crate::proto::opcodes::GaugeCode;
-use crate::ui::{UiState, fmt_value, value_bounds};
+use crate::ui::{UiState, fmt_value, panel, value_bounds};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph};
+use ratatui::widgets::{Axis, Chart, Dataset, GraphType, Paragraph};
 
 /// Selectable series: (gauge, label, colour).
 pub const SERIES: &[(GaugeCode, &str, Color)] = &[
@@ -74,7 +74,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         .collect();
 
     let chart = Chart::new(datasets)
-        .block(Block::bordered().title(" history — normalised 0-100% (space = toggle series) "))
+        .block(panel().title(" history — normalised 0-100% (space = toggle series) "))
         .x_axis(Axis::default().title("samples").bounds([0.0, 600.0]))
         .y_axis(
             Axis::default()
@@ -92,7 +92,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     )));
     for (i, (code, label, colour)) in SERIES.iter().enumerate() {
         let enabled = ui.graph_enabled.get(i).copied().unwrap_or(true);
-        let cursor = if ui.graph_index == i { "▸" } else { " " };
+        let cursor = if ui.graph_index == i { "▶" } else { " " };
         let mark = if enabled { "[x]" } else { "[ ]" };
         let value = app
             .telemetry
@@ -112,7 +112,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         Style::new().fg(Color::DarkGray),
     )));
     f.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" overlay ")),
+        Paragraph::new(lines).block(panel().title(" overlay ")),
         list_area,
     );
 }

@@ -10,7 +10,7 @@
 //! configurable (`connection.rfcomm_channel`) for adapters that differ.
 
 use std::io;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
