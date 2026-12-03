@@ -1,4 +1,6 @@
+mod app;
 mod config;
+mod log;
 mod mock;
 mod proto;
 mod transport;
