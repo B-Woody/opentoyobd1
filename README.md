@@ -45,10 +45,11 @@ A Linux terminal dashboard for compatible pre-OBD-II Toyota readers:
 - **Mock mode** — a complete simulated Toyota that runs cold, warms to 88 °C, does a
   believable drive cycle, and even throws a scripted fault code now and then. No car,
   no dongle, no problem: `--mock`.
-- **CSV logging** (`R`) — never overwrites an earlier recording. Import the newest
-  log with `i` on the Trip tab. The report skips gaps over three seconds and estimates
-  economy only where both speed and fuel were measured. Android import is a format
-  target, not a tested result; see [CSV details](docs/PROTOCOL-GUIDE.md#13-csv-log-format-interoperability).
+- **CSV logging** (`R`) — never overwrites an earlier recording, and records an
+  explicit gap marker for unsampled stretches instead of inventing rows. Import the
+  newest log with `i` on the Trip tab. The report skips gaps over three seconds and
+  estimates economy only where both speed and fuel were measured. Android import is a
+  format target, not a tested result; see [CSV details](docs/PROTOCOL-GUIDE.md#13-csv-log-format-interoperability).
 - Auto-reconnect, keep-alive pings, and RFCOMM transport — the works.
 
 ## Quick start

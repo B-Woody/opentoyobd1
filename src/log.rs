@@ -38,6 +38,8 @@ pub struct CsvLogger {
     w: BufWriter<std::fs::File>,
     pub path: PathBuf,
     pub rows: u64,
+    /// Gap-marker rows written for unsampled stretches between data rows.
+    pub gaps: u64,
     mac: String,
 }
 
@@ -71,6 +73,7 @@ impl CsvLogger {
             w,
             path,
             rows: 0,
+            gaps: 0,
             mac,
         })
     }
@@ -103,6 +106,24 @@ impl CsvLogger {
         // live imports and do not count it as recorded if the write failed.
         self.w.flush()?;
         self.rows += 1;
+        Ok(())
+    }
+
+    /// Append a gap-marker row: a full-width row with no gauge readings. The
+    /// importer breaks its integration chain here, so time the recorder
+    /// flagged as unsampled is never bridged by a later report.
+    pub fn gap_row(&mut self, ts: &str, desc: &str, epoch_s: i64) -> std::io::Result<()> {
+        writeln!(
+            self.w,
+            "\"{}\",\"---\",\"---\",\"---\",\"---\",\"---\",\"---\",\"---\",\"---\",\"---\",\"---\",\"---\",\"---\",\"---\",\"---\",\"{}\",\"---\",\"{}\",\"{}\",\"{}\"",
+            self.rows + self.gaps + 1,
+            esc(ts),
+            esc(desc),
+            self.mac,
+            epoch_s
+        )?;
+        self.w.flush()?;
+        self.gaps += 1;
         Ok(())
     }
 
@@ -142,7 +163,7 @@ mod tests {
 
     #[test]
     fn restarting_recordings_preserves_previous_files() {
-        let dir = std::env::temp_dir().join(format!("toyobd1-restart-{}", std::process::id()));
+        let dir = crate::testutil::temp_dir("restart");
         let mut recordings = Vec::new();
         // Three rapid starts exercise a same-minute collision even at a minute boundary.
         for vehicle in ["first", "second", "third"] {
@@ -166,7 +187,7 @@ mod tests {
 
     #[test]
     fn metadata_cannot_shift_android_columns_or_end_the_section() {
-        let dir = std::env::temp_dir().join(format!("toyobd1-escaping-{}", std::process::id()));
+        let dir = crate::testutil::temp_dir("escaping");
         let meta = LogMeta {
             vehicle: "raw_data_ahead".into(),
             mac: "bench,\"A\"\r\n2".into(),
@@ -202,7 +223,7 @@ mod tests {
 
     #[test]
     fn logger_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("toyobd1-log-{}", std::process::id()));
+        let dir = crate::testutil::temp_dir("log");
         let meta = LogMeta {
             vehicle: "HiAce 1KZ".into(),
             mac: "AA:BB:CC:DD:EE:FF".into(),

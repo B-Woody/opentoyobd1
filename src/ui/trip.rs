@@ -59,13 +59,21 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     )));
     lines.push(big(
         "Distance",
-        format!("{:.2}", t.distance_km),
+        if t.distance_measured {
+            format!("{:.2}", t.distance_km)
+        } else {
+            "—".into()
+        },
         "km",
         Color::White,
     ));
     lines.push(big(
         "Fuel used",
-        format!("{:.3}", t.fuel_l),
+        if t.fuel_measured {
+            format!("{:.3}", t.fuel_l)
+        } else {
+            "—".into()
+        },
         "L",
         Color::White,
     ));
@@ -250,6 +258,12 @@ pub fn fuel_report(path: &Path, veh: &Vehicle) -> anyhow::Result<String> {
             previous_rates = None;
             continue;
         }
+        // A gap-marker row carries no gauge readings: break the integration
+        // chain so later rows never bridge time flagged as unsampled.
+        if (1..=13).all(|i| fields.get(i).is_none_or(|f| *f == "---")) {
+            previous_rates = None;
+            continue;
+        }
         samples += 1;
         let raw = |i: usize| fields[i].parse::<u8>().ok();
         let inj_ms = raw(2).map(gauges::inj_ms);
@@ -276,8 +290,12 @@ pub fn fuel_report(path: &Path, veh: &Vehicle) -> anyhow::Result<String> {
             continue;
         }
         if let Some(ms) = last_time.and_then(|prev| time.since(prev)) {
-            // Do not rewind and count the same interval twice.
+            // Do not rewind and count the same interval twice — but rebase on a
+            // clock step, or every later interval measures against a stale
+            // high-water mark and the whole tail of the recording is dropped.
             if ms < 0 {
+                previous_rates = Some((kmh, lph));
+                last_time = Some(time);
                 continue;
             }
             *duration_ms.get_or_insert(0) += ms;
@@ -401,6 +419,40 @@ mod tests {
     }
 
     #[test]
+    fn never_measured_totals_render_as_unavailable() {
+        use crate::proto::frame::encode_frame;
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::new(crate::config::Config::default(), true);
+        let mut term = Terminal::new(TestBackend::new(118, 40)).unwrap();
+        let line = |app: &App, term: &mut Terminal<TestBackend>, label: &str| -> String {
+            term.draw(|f| draw(f, f.area(), app, &UiState::new()))
+                .unwrap();
+            term.backend()
+                .buffer()
+                .content()
+                .chunks(118)
+                .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+                .find(|r| r.contains(label))
+                .unwrap_or_else(|| panic!("no {label} row"))
+        };
+        assert!(line(&app, &mut term, "Distance").contains('—'));
+        assert!(line(&app, &mut term, "Fuel used").contains('—'));
+        // A speed-only trip measures distance but never fuel.
+        app.feed(&encode_frame(&[73, 72]));
+        app.tick(1.0);
+        app.feed(&encode_frame(&[73, 72]));
+        assert!(!line(&app, &mut term, "Distance").contains('—'));
+        assert!(line(&app, &mut term, "Fuel used").contains('—'));
+        // With injector and RPM data, fuel is measured too — even at zero.
+        app.feed(&encode_frame(&[66, 16]));
+        app.feed(&encode_frame(&[69, 80]));
+        app.tick(1.0);
+        app.feed(&encode_frame(&[66, 16]));
+        app.feed(&encode_frame(&[69, 80]));
+        assert!(!line(&app, &mut term, "Fuel used").contains('—'));
+    }
+
+    #[test]
     fn unavailable_live_fuel_rate_is_not_rendered_as_nan() {
         let mut app = App::new(crate::config::Config::default(), true);
         app.cfg.units.fuel_mode = FuelMode::Lph;
@@ -439,8 +491,20 @@ mod tests {
             .join(",")
     }
 
+    /// A writer gap-marker row: full width, no gauge readings.
+    fn marker_row(ts: &str, epoch: &str) -> String {
+        let mut fields = vec!["1"];
+        fields.extend(["---"; 14]);
+        fields.extend([ts, "---", "", "MOCK", epoch]);
+        fields
+            .into_iter()
+            .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     fn import_fixture(name: &str, text: &str) -> anyhow::Result<String> {
-        let path = std::env::temp_dir().join(format!("toyobd1-{name}-{}.csv", std::process::id()));
+        let path = crate::testutil::temp_dir(name).with_extension("csv");
         std::fs::write(&path, text)?;
         let result = fuel_report(&path, &Vehicle::default());
         std::fs::remove_file(path)?;
@@ -579,6 +643,35 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_rollback_rebases_instead_of_dropping_later_intervals() {
+        // The local clock steps backwards mid-recording. The three valid
+        // one-second intervals spanning the step must still be measured, not
+        // silently dropped against a stale high-water mark.
+        let rows: Vec<_> = ["1000", "1001", "1000", "1001", "1002"]
+            .into_iter()
+            .map(|e| fixture_row("16", "64", "72", "", "", Some(e)))
+            .collect();
+        let report = report_for_rows("rollback", &rows);
+        assert!(report.contains("duration:  3s"), "{report}");
+        assert!(report.contains("distance:  0.060 km"), "{report}");
+    }
+
+    #[test]
+    fn a_recorded_gap_is_not_bridged_by_the_report() {
+        // The writer marks unsampled stretches with a marker row; imports must
+        // not integrate across them.
+        let rows = [
+            fixture_row("16", "64", "72", "", "", Some("1000")),
+            marker_row("2026-01-01 00:00:01_000", "1001"),
+            fixture_row("16", "64", "72", "", "", Some("1002")),
+            fixture_row("16", "64", "72", "", "", Some("1003")),
+        ];
+        let report = report_for_rows("gap-marker", &rows);
+        assert!(report.contains("samples:   3"), "{report}");
+        assert!(report.contains("distance:  0.020 km"), "{report}");
+    }
+
+    #[test]
     fn quoted_metadata_is_not_a_section_boundary_or_an_extra_column() {
         let desc = "first, \"quoted\"\ncontains raw_data_ended";
         let first = fixture_row(
@@ -606,7 +699,7 @@ mod tests {
     fn recorded_raw_units_and_calibration_reach_report() {
         use crate::log::{CsvLogger, LogMeta, RawRow};
 
-        let dir = std::env::temp_dir().join(format!("toyobd1-units-{}", std::process::id()));
+        let dir = crate::testutil::temp_dir("units");
         let mut log = CsvLogger::create(
             &dir,
             &LogMeta {
@@ -651,7 +744,7 @@ mod tests {
 
     #[test]
     fn report_from_synthetic_log() {
-        let dir = std::env::temp_dir().join(format!("toyobd1-trip-{}", std::process::id()));
+        let dir = crate::testutil::temp_dir("trip");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("OBD1_test.csv");
         let mut rows = String::from("\"raw_data_ahead\"\n");
@@ -677,7 +770,7 @@ mod tests {
 
     #[test]
     fn latest_log_picks_newest() {
-        let dir = std::env::temp_dir().join(format!("toyobd1-latest-{}", std::process::id()));
+        let dir = crate::testutil::temp_dir("latest");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("OBD1_old.csv"), "x").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -689,7 +782,7 @@ mod tests {
 
     #[test]
     fn latest_log_ignores_directories_and_breaks_mtime_ties() {
-        let dir = std::env::temp_dir().join(format!("toyobd1-log-tie-{}", std::process::id()));
+        let dir = crate::testutil::temp_dir("log-tie");
         std::fs::create_dir_all(dir.join("OBD1_not_a_log.csv")).unwrap();
         let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10);
         for name in ["OBD1_test.csv", "OBD1_test_001.csv"] {

@@ -25,10 +25,25 @@ pub(crate) const EVENT_BATCH: usize = 64;
 pub enum TransportEvent {
     /// Link is up (device name/address).
     Connected(String),
-    /// Raw bytes received.
-    Bytes(Vec<u8>),
+    /// Raw bytes received, stamped when they were read from the socket —
+    /// not when the UI happens to drain the queue.
+    Bytes {
+        at: std::time::Instant,
+        data: Vec<u8>,
+    },
     /// Link went down (reason).
     Disconnected(String),
+}
+
+impl TransportEvent {
+    /// Bytes event carrying the current time (tests and simple producers).
+    #[cfg(test)]
+    pub fn bytes(data: impl Into<Vec<u8>>) -> Self {
+        Self::Bytes {
+            at: std::time::Instant::now(),
+            data: data.into(),
+        }
+    }
 }
 
 /// A byte transport to an adapter.
@@ -37,8 +52,6 @@ pub trait Transport: Send {
     fn start(&mut self) -> io::Result<Receiver<TransportEvent>>;
     /// Send raw bytes to the adapter (framing done by the caller).
     fn send(&mut self, bytes: &[u8]) -> io::Result<()>;
-    /// Human-readable name (e.g. MAC or "MOCK").
-    fn name(&self) -> String;
 }
 
 // ---------------------------------------------------------------------------
@@ -92,7 +105,12 @@ impl Transport for MockTransport {
                         match commands.next_frame() {
                             Ok(Some(cmd)) => {
                                 if let Some(reply) = mock_reply(&cmd)
-                                    && tx.send(TransportEvent::Bytes(reply)).is_err()
+                                    && tx
+                                        .send(TransportEvent::Bytes {
+                                            at: std::time::Instant::now(),
+                                            data: reply,
+                                        })
+                                        .is_err()
                                 {
                                     return;
                                 }
@@ -104,7 +122,13 @@ impl Transport for MockTransport {
                 }
                 let dt = interval.as_secs_f32();
                 let bytes = mock.tick(dt);
-                if tx.send(TransportEvent::Bytes(bytes)).is_err() {
+                if tx
+                    .send(TransportEvent::Bytes {
+                        at: std::time::Instant::now(),
+                        data: bytes,
+                    })
+                    .is_err()
+                {
                     return; // app dropped the receiver — exit quietly
                 }
                 thread::sleep(interval);
@@ -120,10 +144,6 @@ impl Transport for MockTransport {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "transport not started"))?
             .send(bytes.to_vec())
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "mock thread gone"))
-    }
-
-    fn name(&self) -> String {
-        "MOCK-ADAPTER".into()
     }
 }
 
@@ -258,7 +278,10 @@ impl Transport for RfcommTransport {
                 };
                 if n > 0 {
                     if tx
-                        .send(TransportEvent::Bytes(buf[..n as usize].to_vec()))
+                        .send(TransportEvent::Bytes {
+                            at: std::time::Instant::now(),
+                            data: buf[..n as usize].to_vec(),
+                        })
                         .is_err()
                     {
                         break;
@@ -307,10 +330,6 @@ impl Transport for RfcommTransport {
             off += n as usize;
         }
         Ok(())
-    }
-
-    fn name(&self) -> String {
-        self.mac.clone()
     }
 }
 
@@ -391,7 +410,7 @@ mod tests {
         let mut received = Vec::new();
         loop {
             match events.recv_timeout(Duration::from_secs(2)).unwrap() {
-                TransportEvent::Bytes(bytes) => received.extend(bytes),
+                TransportEvent::Bytes { data, .. } => received.extend(data),
                 TransportEvent::Disconnected(reason) => {
                     assert_eq!(reason, "EOF");
                     break;
@@ -478,8 +497,8 @@ mod tests {
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             assert!(!remaining.is_zero(), "end marker not received");
-            if let TransportEvent::Bytes(bytes) = events.recv_timeout(remaining).unwrap() {
-                parser.push(&bytes);
+            if let TransportEvent::Bytes { data, .. } = events.recv_timeout(remaining).unwrap() {
+                parser.push(&data);
                 while let Some(payload) = parser.next_frame().unwrap() {
                     match payload[0] {
                         4 => {
@@ -500,13 +519,13 @@ mod tests {
         let rx = t.start().unwrap();
         let timeout = Duration::from_secs(2);
         assert!(
-            matches!(rx.recv_timeout(timeout).unwrap(), TransportEvent::Connected(name) if name == t.name())
+            matches!(rx.recv_timeout(timeout).unwrap(), TransportEvent::Connected(name) if name == "MOCK-ADAPTER")
         );
-        let TransportEvent::Bytes(bytes) = rx.recv_timeout(timeout).unwrap() else {
+        let TransportEvent::Bytes { data, .. } = rx.recv_timeout(timeout).unwrap() else {
             panic!("expected streamed telemetry");
         };
         let mut parser = FrameParser::new();
-        parser.push(&bytes);
+        parser.push(&data);
         let mut frames = 0;
         while parser.next_frame().expect("crc").is_some() {
             frames += 1;

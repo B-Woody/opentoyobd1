@@ -562,12 +562,14 @@ OpenTOYOBD1 replaces commas in text with semicolons, double quotes with apostrop
 and line breaks with spaces; a reserved section-marker name gets a trailing space.
 The Android app itself has not been run on these files.
 
-The logger skips rows without fresh speed, RPM and injector readings. Other optional
-sensor columns still use zero placeholders in this legacy format: a zero in an old
-file is not proof of a measured zero. Trip reports accept 19- or 20-column records,
-use timestamp fractions where available, and do not integrate across gaps over three
-seconds. Speed and fuel coverage are reported separately; economy uses only time
-covered by both. The report uses the vehicle calibration selected **at import**.
+The logger never fabricates readings: a sample is written only while speed, RPM and
+injector readings are fresh, and an unsampled stretch is recorded once as a gap-marker
+row (every gauge column `---`). Other optional sensor columns still use zero
+placeholders in this legacy format: a zero in an old file is not proof of a measured
+zero. Trip reports accept 19- or 20-column records, use timestamp fractions where
+available, and integrate neither across gaps over three seconds nor across a
+gap-marker row. Speed and fuel coverage are reported separately; economy uses only
+time covered by both. The report uses the vehicle calibration selected **at import**.
 
 ---
 

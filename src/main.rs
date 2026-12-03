@@ -9,6 +9,8 @@ mod guide;
 mod log;
 mod mock;
 mod proto;
+#[cfg(test)]
+mod testutil;
 mod transport;
 mod ui;
 
@@ -119,7 +121,6 @@ impl Link {
         self.replace_source(app);
         let t = MockTransport::new(seed);
         app.mock = true;
-        app.device_name = t.name();
         app.conn = ConnState::Connecting;
         match self.attach(t) {
             Ok(()) => app.status = "mock adapter started — buckle up".into(),
@@ -135,7 +136,6 @@ impl Link {
     ) {
         self.replace_source(app);
         app.mock = false;
-        app.device_name = mac.to_owned();
         app.conn = ConnState::Connecting;
         if let Err(e) = check_real_protocol(app.cfg.connection.protocol) {
             app.on_transport(TransportEvent::Disconnected(e.to_string()));
@@ -373,9 +373,6 @@ mod connection_tests {
         fn start(&mut self) -> io::Result<Receiver<TransportEvent>> {
             Ok(self.0.take().unwrap())
         }
-        fn name(&self) -> String {
-            "label, not address".into()
-        }
         fn send(&mut self, _: &[u8]) -> io::Result<()> {
             Err(io::ErrorKind::BrokenPipe.into())
         }
@@ -386,7 +383,8 @@ mod connection_tests {
         let mut link = Link::default();
         let (tx, rx) = mpsc::channel();
         let t = Fixture(Some(rx));
-        tx.send(TransportEvent::Connected(t.name())).unwrap();
+        tx.send(TransportEvent::Connected("label, not address".into()))
+            .unwrap();
         link.start_real(&mut app, "selected address", |_, _| Ok(t));
         link.drain_events(&mut app);
         assert_eq!(app.conn, ConnState::Connected);
@@ -443,7 +441,7 @@ mod connection_tests {
         let (mut app, mut link, tx) = connected_fixture();
         let burst = 256;
         for _ in 0..burst {
-            tx.send(TransportEvent::Bytes(proto::frame::encode_frame(&[12, 0])))
+            tx.send(TransportEvent::bytes(proto::frame::encode_frame(&[12, 0])))
                 .unwrap();
         }
         link.drain_events(&mut app);
@@ -474,7 +472,7 @@ mod connection_tests {
     fn disconnect_event_is_terminal_even_with_queued_bytes() {
         let (mut app, mut link, tx) = connected_fixture();
         tx.send(TransportEvent::Disconnected("EOF".into())).unwrap();
-        tx.send(TransportEvent::Bytes(proto::frame::encode_frame(&[12, 0])))
+        tx.send(TransportEvent::bytes(proto::frame::encode_frame(&[12, 0])))
             .unwrap();
         link.drain_events(&mut app);
         assert!(link.live.is_none());
@@ -498,13 +496,25 @@ mod connection_tests {
         let mut link = Link::default();
         link.start_mock(&mut app, 42);
         assert!(link.live.is_some());
+        // Wait for the simulator to advertise itself (its thread races us).
+        for _ in 0..200 {
+            link.drain_events(&mut app);
+            if app.conn == ConnState::Connected {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.conn, ConnState::Connected);
+        assert_eq!(app.device_name, "MOCK-ADAPTER");
 
         // Rejection during address parsing: never opens a Bluetooth socket.
         link.start_real(&mut app, "not-a-MAC", RfcommTransport::connect);
         assert!(link.live.is_none(), "previous adapter is still live");
         assert!(!app.mock);
         assert_eq!(app.conn, ConnState::Disconnected);
-        assert_eq!(app.device_name, "not-a-MAC");
+        // The header keeps naming the adapter whose history is retained, not
+        // the candidate whose connect attempt failed.
+        assert_eq!(app.device_name, "MOCK-ADAPTER");
     }
 
     #[test]

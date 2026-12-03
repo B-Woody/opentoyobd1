@@ -10,6 +10,7 @@ use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
 use crate::transport::TransportEvent;
 use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
 
 pub const HISTORY_LEN: usize = 600;
 pub const CEL_HISTORY: usize = 64;
@@ -117,8 +118,15 @@ pub struct Trip {
     pub distance_km: f64,
     pub fuel_l: f64,
     speed_seconds: f64,
+    /// Time of the last trip-input event. Distance and fuel accrue between
+    /// events while their inputs stay fresh — never backdated and never bridged
+    /// across a gap longer than the staleness window.
     last_t: Option<f64>,
-    // Economy compares only intervals for which both quantities were observed.
+    /// True once a speed / fuel observation exists. A measured zero counts; a
+    /// missing reading does not, so the UI can show "—" instead of 0.
+    pub distance_measured: bool,
+    pub fuel_measured: bool,
+    /// Economy compares only spans for which both quantities were integrated.
     paired_km: f64,
     paired_l: f64,
     pub instant_lph: f32,
@@ -136,6 +144,8 @@ impl Default for Trip {
             fuel_l: 0.0,
             speed_seconds: 0.0,
             last_t: None,
+            distance_measured: false,
+            fuel_measured: false,
             paired_km: 0.0,
             paired_l: 0.0,
             instant_lph: f32::NAN,
@@ -149,7 +159,8 @@ impl Default for Trip {
 
 impl Trip {
     /// Integrate the last known readings up to the next trip-input event, never
-    /// backdating its new value. Frames in the same batch share a timestamp.
+    /// backdating its new value. A reading counts while it is fresh (within the
+    /// staleness window); frames in the same batch share a timestamp.
     fn integrate(&mut self, t: f64, speed_kmh: Option<f32>, fuel_lph: Option<f32>) {
         let Some(previous) = self.last_t.replace(t) else {
             return;
@@ -164,8 +175,12 @@ impl Trip {
         if let Some(km) = km {
             self.speed_seconds += dt;
             self.distance_km += km;
+            self.distance_measured = true;
         }
-        self.fuel_l += liters.unwrap_or(0.0);
+        if let Some(liters) = liters {
+            self.fuel_l += liters;
+            self.fuel_measured = true;
+        }
 
         if let (Some(km), Some(liters)) = (km, liters) {
             self.paired_km += km;
@@ -235,12 +250,16 @@ pub struct App {
     pub t: f64,
     pub status: String,
     pub device_name: String,
-    // Confirmed source, separate from the UI's candidate device name.
+    /// Monotonic epoch for converting transport timestamps into `t`-domain.
+    epoch: Instant,
+    // Confirmed data source — the adapter whose history is retained.
     trip_source: Option<String>,
     pub next_ping_t: f64,
     pending_ping: bool,
     pub last_frame_t: f64,
     last_log_t: Option<f64>,
+    /// A gap marker has been written for the current unsampled stretch.
+    gap_marker: bool,
     pub van_phase: f32,
     pub logger: Option<crate::log::CsvLogger>,
 }
@@ -260,11 +279,13 @@ impl App {
             t: 0.0,
             status: "starting up".into(),
             device_name: String::new(),
+            epoch: Instant::now(),
             trip_source: None,
             next_ping_t: 0.0,
             pending_ping: false,
             last_frame_t: 0.0,
             last_log_t: None,
+            gap_marker: false,
             van_phase: 0.0,
             logger: None,
         }
@@ -280,6 +301,9 @@ impl App {
             self.pending_ping = true;
             self.next_ping_t = self.t + self.cfg.connection.ping_interval_s as f64;
         }
+        // Sample once per UI turn, not per socket read: identical readings must
+        // produce identical rows whether frames arrive coalesced or split.
+        self.maybe_log_row();
     }
 
     /// If a keep-alive PING is due, take the wire bytes to send.
@@ -323,6 +347,7 @@ impl App {
         let dir = self.cfg.logging.directory.clone();
         self.logger = Some(crate::log::CsvLogger::create(&dir, &meta)?);
         self.last_log_t = None;
+        self.gap_marker = false;
         Ok(())
     }
 
@@ -357,8 +382,24 @@ impl App {
             raw(GaugeCode::Rpm),
             raw(GaugeCode::Speed),
         ) else {
+            // Record the gap once, so a later import cannot bridge time that
+            // was never sampled.
+            if self.last_log_t.is_some() && !self.gap_marker {
+                self.gap_marker = true;
+                let now = chrono::Local::now();
+                let ts = crate::log::fmt_ts(now);
+                let epoch = now.timestamp();
+                let desc = self.cfg.vehicle.description.clone();
+                if let Some(l) = self.logger.as_mut()
+                    && let Err(e) = l.gap_row(&ts, &desc, epoch)
+                {
+                    self.logger = None;
+                    self.status = format!("recording stopped: {e}");
+                }
+            }
             return;
         };
+        self.gap_marker = false;
         self.last_log_t = Some(self.t);
         let row = crate::log::RawRow {
             obj_id: self.logging_rows() as i64 + 1,
@@ -417,7 +458,13 @@ impl App {
             TransportEvent::Connected(name) => {
                 self.status = format!("connected to {name}");
                 self.invalidate_stream();
-                if self.trip_source.as_deref() != Some(&name) {
+                // MAC addresses are case-insensitive: a reconnect that reports
+                // the same adapter in different case is still the same source.
+                let same_source = self
+                    .trip_source
+                    .as_deref()
+                    .is_some_and(|prev| prev.eq_ignore_ascii_case(&name));
+                if !same_source {
                     self.trip.reset(self.t);
                     self.cel_log.clear();
                     for c in self.telemetry.channels.values_mut() {
@@ -429,50 +476,56 @@ impl App {
                 self.device_name = name;
                 self.next_ping_t = self.t + self.cfg.connection.ping_interval_s as f64;
             }
-            TransportEvent::Bytes(b) => {
+            TransportEvent::Bytes { at, data } => {
                 if self.conn == ConnState::Connected {
-                    self.feed(&b);
+                    // The reader thread's timestamp, not the drain time: bytes
+                    // that waited in the queue are as old as they really are.
+                    let t_ev = at.saturating_duration_since(self.epoch).as_secs_f64();
+                    self.feed_at(t_ev, &data);
                 }
             }
             TransportEvent::Disconnected(reason) => {
                 self.status = format!("disconnected: {reason}");
                 self.invalidate_stream();
                 self.conn = ConnState::Disconnected;
+                // Keep naming the adapter that produced the retained history,
+                // never a candidate whose connect attempt failed.
+                self.device_name = self.trip_source.clone().unwrap_or_default();
             }
         }
     }
 
-    /// Feed raw bytes from the adapter into the frame parser.
-    pub fn feed(&mut self, bytes: &[u8]) {
-        let mut saw_rpm = false;
+    /// Feed raw bytes from the adapter into the frame parser at logical time `t`.
+    pub fn feed_at(&mut self, t: f64, bytes: &[u8]) {
         self.parser.push(bytes);
         loop {
             let next = self.parser.next_frame();
             match next {
                 Ok(Some(payload)) => {
                     let d = decode_payload(&payload);
-                    saw_rpm |= matches!(
-                        d,
-                        Decoded::Gauge {
-                            code: GaugeCode::Rpm,
-                            ..
-                        }
-                    );
-                    self.apply_decoded(d);
+                    self.apply_decoded_inner(t, d);
                 }
                 Ok(None) => break,
                 Err(_) => self.telemetry.frame_errors += 1,
             }
         }
-        // A single read can put injector/speed *after* RPM at the same time.
-        if saw_rpm {
-            self.maybe_log_row();
-        }
     }
 
+    /// Feed raw bytes timestamped at the current logical time (test helper).
+    #[cfg(test)]
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.feed_at(self.t, bytes);
+    }
+
+    /// Apply one decoded message at the current logical time (test helper).
+    #[cfg(test)]
     pub fn apply_decoded(&mut self, d: Decoded) {
+        self.apply_decoded_inner(self.t, d);
+    }
+
+    fn apply_decoded_inner(&mut self, t: f64, d: Decoded) {
         self.telemetry.frames_seen += 1;
-        self.last_frame_t = self.t;
+        self.last_frame_t = t;
         match d {
             Decoded::Gauge {
                 code,
@@ -480,7 +533,7 @@ impl App {
                 fields,
                 warning,
             } => {
-                self.apply_single(code, raw);
+                self.apply_single(t, code, raw);
                 self.apply_async(fields, warning);
             }
             Decoded::Empty { fields, warning } => self.apply_async(fields, warning),
@@ -488,7 +541,7 @@ impl App {
                 if code > 1 {
                     self.no_cel_events = false;
                     self.cel_log.push_back(CelEvent {
-                        t: self.t,
+                        t,
                         early,
                         code: code as u16,
                     });
@@ -500,7 +553,7 @@ impl App {
                 }
             }
             Decoded::Config(_) => self.status = "config received".into(),
-            Decoded::DeviceTemp(raw) => self.telemetry.device_temp = Some((raw, self.t)),
+            Decoded::DeviceTemp(raw) => self.telemetry.device_temp = Some((raw, t)),
             Decoded::Vcc(mv) => self.telemetry.vcc_v = mv as f32 / 1000.0,
             Decoded::PingAck => self.status = "ping ok".into(),
             Decoded::FanData(_) => {}
@@ -510,15 +563,18 @@ impl App {
         }
     }
 
-    fn apply_single(&mut self, code: GaugeCode, raw: u8) {
+    fn apply_single(&mut self, t: f64, code: GaugeCode, raw: u8) {
         if matches!(
             code,
             GaugeCode::Speed | GaugeCode::Injector | GaugeCode::Rpm
         ) {
+            // End the interval before consuming the new reading, so a sample is
+            // never counted against its own timestamp. A reading counts while
+            // fresh; a gap longer than the window is never backfilled.
             self.trip.integrate(
-                self.t,
-                self.channel_value(GaugeCode::Speed),
-                self.fuel_rate_lph(),
+                t,
+                self.fresh_value_at(t, GaugeCode::Speed),
+                self.flow_lph_at(t),
             );
         }
         let v = &self.cfg.vehicle;
@@ -536,20 +592,31 @@ impl App {
             _ => raw as f32,
         };
         if let Some(c) = self.telemetry.channels.get_mut(&code) {
-            c.set(raw as u16, val, self.t);
+            c.set(raw as u16, val, t);
         }
         if matches!(code, GaugeCode::Rpm | GaugeCode::Injector) {
             self.trip.instant_lph = self.fuel_rate_lph().unwrap_or(f32::NAN);
         }
     }
 
-    /// PROTOCOL §6: cc/s from pulse width, injector spec and RPM; ×3.6 → L/h.
-    fn fuel_rate_lph(&self) -> Option<f32> {
-        let rpm = self.channel_value(GaugeCode::Rpm)?;
+    /// Value of a channel as of `t`, if received within the freshness window.
+    fn fresh_value_at(&self, t: f64, code: GaugeCode) -> Option<f32> {
+        self.telemetry
+            .channels
+            .get(&code)
+            .filter(|c| c.last_seen >= 0.0 && t - c.last_seen <= STALE_AFTER_S)
+            .map(|c| c.value)
+            .filter(|v| v.is_finite())
+    }
+
+    /// Fuel flow (L/h) if both inputs are fresh at `t`; `Some(0.0)` for a
+    /// confirmed standstill, `None` when a reading is missing or stale.
+    fn flow_lph_at(&self, t: f64) -> Option<f32> {
+        let rpm = self.fresh_value_at(t, GaugeCode::Rpm)?;
         if rpm == 0.0 {
             return Some(0.0);
         }
-        let inj_ms = self.channel_value(GaugeCode::Injector)?;
+        let inj_ms = self.fresh_value_at(t, GaugeCode::Injector)?;
         let v = &self.cfg.vehicle;
         Some(
             inj_ms
@@ -560,6 +627,12 @@ impl App {
                 * (rpm / 60.0)
                 * 3.6,
         )
+    }
+
+    /// PROTOCOL §6: cc/s from pulse width, injector spec and RPM; ×3.6 → L/h.
+    /// Live display value, as of the current UI time.
+    fn fuel_rate_lph(&self) -> Option<f32> {
+        self.flow_lph_at(self.t)
     }
 
     fn apply_async(&mut self, fields: Vec<(GaugeCode, u16)>, warning: u8) {
@@ -850,12 +923,12 @@ mod tests {
             // switching adapters need not send EOF
             let mut app = App::new(Config::default(), true);
             app.on_transport(TransportEvent::Connected("old".into()));
-            app.on_transport(TransportEvent::Bytes(vec![200, 200]));
+            app.on_transport(TransportEvent::bytes(vec![200, 200]));
             if disconnect_first {
                 app.on_transport(TransportEvent::Disconnected("EOF".into()));
             }
             app.on_transport(TransportEvent::Connected("new".into()));
-            app.on_transport(TransportEvent::Bytes(encode_frame(&[73, 72])));
+            app.on_transport(TransportEvent::bytes(encode_frame(&[73, 72])));
             assert_eq!(app.channel_value(GaugeCode::Speed), Some(72.0));
         }
     }
@@ -871,13 +944,13 @@ mod tests {
         app.apply_decoded(Decoded::DeviceTemp(100));
         assert!(!app.warnings().is_empty());
         app.on_transport(TransportEvent::Disconnected("EOF".into()));
-        app.on_transport(TransportEvent::Bytes(encode_frame(&[73, 99])));
+        app.on_transport(TransportEvent::bytes(encode_frame(&[73, 99])));
         assert_eq!(app.channel_value(GaugeCode::Speed), None);
         assert!(app.warnings().is_empty());
         assert!(app.trip.instant_lph.is_nan());
         app.tick(0.5); // short enough that timestamps alone would look fresh
         app.on_transport(TransportEvent::Connected("test".into()));
-        app.on_transport(TransportEvent::Bytes(encode_frame(&[69, 80])));
+        app.on_transport(TransportEvent::bytes(encode_frame(&[69, 80])));
         assert!(app.trip.instant_lph.is_nan());
         assert_eq!((app.trip.distance_km, app.trip.fuel_l), total);
         drive_sample(&mut app);
@@ -899,8 +972,6 @@ mod tests {
             code: 31,
         });
         assert!(app.trip.distance_km > 0.0);
-        // The UI sets the candidate display name before the Connected event.
-        app.device_name = "other".into();
         app.on_transport(TransportEvent::Connected("other".into()));
         assert_eq!((app.trip.distance_km, app.trip.fuel_l), (0.0, 0.0));
         assert!(app.telemetry.channels[&GaugeCode::Speed].history.is_empty());
@@ -911,8 +982,7 @@ mod tests {
     // Keep tests independent of the user's log directory.
     fn log_test_app(label: &str) -> App {
         let mut cfg = Config::default();
-        cfg.logging.directory =
-            std::env::temp_dir().join(format!("toyobd1-{label}-{}", std::process::id()));
+        cfg.logging.directory = crate::testutil::temp_dir(label);
         App::new(cfg, true)
     }
 
@@ -987,17 +1057,29 @@ mod tests {
             "fabricated row with missing speed/injector"
         );
         drive_sample(&mut app);
+        app.tick(0.001); // rows are sampled on UI turns, not socket reads
         assert_eq!(app.logging_rows(), 1);
         app.tick(4.0);
         app.feed(&encode_frame(&[69, 80]));
         assert_eq!(app.logging_rows(), 1, "stale speed/injector replayed");
         drive_sample(&mut app);
+        app.tick(0.001);
         assert_eq!(app.logging_rows(), 2);
         let path = app.logger.as_ref().unwrap().path.clone();
         app.stop_logging().unwrap();
         let text = std::fs::read_to_string(path).unwrap();
-        let data = text.split_once("\"raw_data_ahead\"\n").unwrap().1;
-        for row in data.lines().take(2) {
+        let data: Vec<&str> = text
+            .split_once("\"raw_data_ahead\"\n")
+            .unwrap()
+            .1
+            .lines()
+            .take_while(|l| !l.contains("raw_data_ended"))
+            .collect();
+        // Two samples with an explicit gap marker between them: the stale
+        // stretch is recorded, never fabricated into a sample.
+        assert_eq!(data.len(), 3, "{data:?}");
+        assert!(data[1].contains("\"---\",\"---\",\"---\""), "{}", data[1]);
+        for row in [data[0], data[2]] {
             let cols: Vec<_> = row.split(',').map(|c| c.trim_matches('"')).collect();
             assert_eq!((cols[2], cols[5], cols[9]), ("16", "80", "72"));
         }
@@ -1032,8 +1114,8 @@ mod tests {
         app.on_transport(TransportEvent::Connected("test".into()));
         app.start_logging().unwrap();
         app.cfg.vehicle.description = "x".repeat(32 * 1024);
-        app.tick(1.0);
         drive_sample(&mut app);
+        app.tick(1.0); // the sample is written on the next UI turn
         let stopped = app.logger.is_none();
         let status = app.status.clone();
         let dir = app.cfg.logging.directory.clone();
@@ -1088,15 +1170,15 @@ mod tests {
     fn csv_uses_all_gauges_in_the_received_batch() {
         let mut app = log_test_app("log-batch");
         app.on_transport(TransportEvent::Connected("test".into()));
-        drive_sample(&mut app);
+        drive_sample(&mut app); // prime the cache with older readings
         app.start_logging().unwrap();
-        app.tick(1.0);
         // The simulator, like a coalesced socket read, sends RPM first.
         let batch: Vec<_> = [[69, 40], [66, 8], [73, 36]]
             .into_iter()
             .flat_map(|p| encode_frame(&p))
             .collect();
         app.feed(&batch);
+        app.tick(0.001); // sample on the next UI turn: the whole batch is in
         assert_eq!(app.logging_rows(), 1);
         let path = app.logger.as_ref().unwrap().path.clone();
         app.stop_logging().unwrap();
@@ -1111,6 +1193,45 @@ mod tests {
         let cols: Vec<_> = row.split(',').map(|c| c.trim_matches('"')).collect();
         assert_eq!((cols[2], cols[5], cols[9]), ("8", "40", "36"));
         std::fs::remove_dir_all(app.cfg.logging.directory).unwrap();
+    }
+
+    #[test]
+    fn csv_output_is_independent_of_socket_read_boundaries() {
+        for split in [false, true] {
+            let mut app = log_test_app(if split { "log-split" } else { "log-coalesced" });
+            app.on_transport(TransportEvent::Connected("test".into()));
+            app.start_logging().unwrap();
+            // Identical readings at the same instant; only the read boundaries
+            // differ. Both layouts must produce one row with all three values.
+            let frames = [[69, 40], [66, 8], [73, 36]];
+            if split {
+                for p in frames {
+                    app.feed(&encode_frame(&p));
+                }
+            } else {
+                let batch: Vec<_> = frames.into_iter().flat_map(|p| encode_frame(&p)).collect();
+                app.feed(&batch);
+            }
+            app.tick(0.001);
+            assert_eq!(app.logging_rows(), 1, "split={split}");
+            let path = app.logger.as_ref().unwrap().path.clone();
+            app.stop_logging().unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            let row = text
+                .split_once("\"raw_data_ahead\"\n")
+                .unwrap()
+                .1
+                .lines()
+                .next()
+                .unwrap();
+            let cols: Vec<_> = row.split(',').map(|c| c.trim_matches('"')).collect();
+            assert_eq!(
+                (cols[2], cols[5], cols[9]),
+                ("8", "40", "36"),
+                "split={split}"
+            );
+            std::fs::remove_dir_all(app.cfg.logging.directory).unwrap();
+        }
     }
 
     #[test]
@@ -1136,6 +1257,7 @@ mod tests {
         for _ in 0..2 {
             app.start_logging().unwrap();
             drive_sample(&mut app);
+            app.tick(0.001); // the first complete sample writes on this turn
             drive_sample(&mut app);
             assert_eq!(
                 app.logging_rows(),
@@ -1179,5 +1301,107 @@ mod tests {
         });
         let w = app.warnings();
         assert!(w.iter().any(|s| s.contains("RPM")), "{w:?}");
+    }
+
+    #[test]
+    fn same_adapter_with_different_mac_case_keeps_trip_and_cels() {
+        let mut app = App::new(Config::default(), true);
+        app.on_transport(TransportEvent::Connected("AA:BB:CC:DD:EE:FF".into()));
+        drive_sample(&mut app);
+        app.tick(1.0);
+        drive_sample(&mut app);
+        app.apply_decoded(Decoded::Cel {
+            early: false,
+            code: 31,
+        });
+        let kept = (app.trip.distance_km, app.trip.fuel_l, app.cel_log.len());
+        assert!(kept.0 > 0.0 && kept.2 == 1, "{kept:?}");
+        // A reconnect may report the same adapter in a different case.
+        app.on_transport(TransportEvent::Disconnected("link down".into()));
+        app.on_transport(TransportEvent::Connected("aa:bb:cc:dd:ee:ff".into()));
+        assert_eq!(
+            (app.trip.distance_km, app.trip.fuel_l, app.cel_log.len()),
+            kept
+        );
+    }
+
+    #[test]
+    fn a_speed_dropout_stops_distance_after_the_freshness_window() {
+        let mut app = App::new(Config::default(), true);
+        app.on_transport(TransportEvent::Connected("test".into()));
+        drive_sample(&mut app);
+        app.tick(1.0);
+        drive_sample(&mut app);
+        let distance = app.trip.distance_km;
+        let fuel = app.trip.fuel_l;
+        assert!((distance - 0.020).abs() < 1e-8);
+
+        // The speed pick-up goes quiet; RPM and injector keep reporting. The
+        // held reading counts for the freshness window, then stops — and the
+        // gap is never backfilled when speed returns.
+        for _ in 0..5 {
+            app.tick(1.0);
+            app.feed(&encode_frame(&[69, 80]));
+            app.feed(&encode_frame(&[66, 16]));
+        }
+        let held = distance + 3.0 * 0.020; // t=2..4 count; t=5..6 are stale
+        assert!(
+            (app.trip.distance_km - held).abs() < 1e-9,
+            "distance {}",
+            app.trip.distance_km
+        );
+        assert!(
+            app.trip.fuel_l > fuel,
+            "fresh fuel inputs stopped measuring"
+        );
+
+        app.tick(1.0);
+        drive_sample(&mut app);
+        assert!(
+            (app.trip.distance_km - held).abs() < 1e-9,
+            "stale speed was backfilled"
+        );
+        app.tick(1.0);
+        drive_sample(&mut app);
+        assert!((app.trip.distance_km - held - 0.020).abs() < 1e-8);
+    }
+
+    #[test]
+    fn queued_readings_keep_their_arrival_time() {
+        let mut app = App::new(Config::default(), true);
+        app.on_transport(TransportEvent::Connected("test".into()));
+        let epoch = app.epoch;
+
+        // A speed frame was read at t=0 but only reaches the app after a 5 s
+        // UI stall; an RPM-only frame follows 1 s later.
+        app.tick(5.0);
+        app.on_transport(TransportEvent::Bytes {
+            at: epoch,
+            data: encode_frame(&[73, 72]),
+        });
+        app.tick(1.0);
+        app.on_transport(TransportEvent::Bytes {
+            at: epoch + std::time::Duration::from_secs(6),
+            data: encode_frame(&[69, 80]),
+        });
+        assert_eq!(
+            app.trip.distance_km, 0.0,
+            "expired speed accrued distance from its queue wait"
+        );
+
+        // The next speed observations start a fresh measured interval.
+        app.on_transport(TransportEvent::Bytes {
+            at: epoch + std::time::Duration::from_secs(6),
+            data: encode_frame(&[66, 16]),
+        });
+        app.on_transport(TransportEvent::Bytes {
+            at: epoch + std::time::Duration::from_secs(7),
+            data: encode_frame(&[73, 72]),
+        });
+        app.on_transport(TransportEvent::Bytes {
+            at: epoch + std::time::Duration::from_secs(8),
+            data: encode_frame(&[73, 72]),
+        });
+        assert!((app.trip.distance_km - 0.020).abs() < 1e-8);
     }
 }

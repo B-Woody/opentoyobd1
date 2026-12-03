@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn save_and_reload() {
-        let dir = std::env::temp_dir().join(format!("toyobd1-test-{}", std::process::id()));
+        let dir = crate::testutil::temp_dir("test");
         let path = dir.join("config.toml");
         let mut cfg = Config::default();
         cfg.vehicle.cylinders = 6;
