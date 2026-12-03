@@ -181,7 +181,7 @@ of reverse-engineering for five weeks.
 ## Development
 
 ```console
-$ cargo test                 # 56 tests: framing, math, trip computer, TUI key handling
+$ cargo test                 # 57 tests: framing, math, trip computer, TUI key handling
 $ cargo clippy --all-targets # clean
 $ python3 tools/pty_check.py ./target/debug/toyobd1-tui --mock   # headless render check
 ```
@@ -201,8 +201,8 @@ deserves an instrument cluster that moonwalks.
 **Is this as fast as a Supra?** No. It is, however, faster than typing `error code 42`
 into a forum search in 2004.
 
-**License?** None picked yet — add one (MIT is a fine default) before going public.
-Until then, all rights reserved by the author.
+**License?** MIT — see [LICENSE](LICENSE). Hack away; that was the whole point of
+writing all this down.
 
 ---
 

@@ -105,9 +105,9 @@ def snapshot(name):
         + name
         + '</title>\n<style>\n  html,body { margin:0; padding:0; background:#0b0b12; }\n'
         "  body { padding:26px 30px; }\n"
-        "  pre { margin:0; white-space:pre; font-family: ui-monospace, 'DejaVu Sans Mono', "
-        "'Liberation Mono', Menlo, Consolas, monospace; font-size:15px; line-height:1.32; "
-        'color:#d8d8e0; }\n</style></head>\n<body><pre>' + "\n".join(rows_html) + "</pre></body></html>\n"
+        "  pre { margin:0; white-space:pre; font-family: 'DejaVu Sans Mono', ui-monospace, "
+        "'Liberation Mono', Menlo, Consolas, monospace; font-size:15px; line-height:1.17; "
+        'text-rendering: geometricPrecision; color:#d8d8e0; }\n</style></head>\n<body><pre>' + "\n".join(rows_html) + "</pre></body></html>\n"
     )
     with open(f"tab_{name}.html", "w", encoding="utf-8") as f:
         f.write(doc)
