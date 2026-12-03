@@ -206,6 +206,32 @@ TOYOCOM and OBD1READ adapters and the [original TOYOBD1 Android app](https://pla
 Being able to see what the ECU is doing is a gift when you’re keeping an old Toyota
 on the road. OpenTOYOBD1 is an independent terminal client, not an official release.
 
+## How this was actually made (and who to blame)
+
+Honesty time: the labour split on this project wasn't close. The human supplied a
+1998 HiAce, a Bluetooth dongle, some flying leads, a steady stream of sensor
+readings, and vibes. The AI — [Hermes](https://hermes-agent.nousresearch.com), an
+LLM agent running on a server in the same house — supplied the decompiling, the
+reverse engineering, the Rust, the maths, the tests, the protocol guide and, yes,
+this paragraph. The human's proudest technical contribution was plugging things
+into the van and reporting back.
+
+The workflow, abridged:
+
+    human:  what if the van had a dashboard?
+    robot:  [decompiles an Android app]
+    human:  it's not receiving frames
+    robot:  [reverse-engineers a second, older protocol]
+    human:  [plugs it into the van]  it works!
+    robot:  [writes 137 tests about it]
+
+So — standard AI disclaimer: **this could be total slop, use at your own risk**.
+Call it vibe coding if you like, except these vibes shipped with a test suite. It's
+slop that has been CI-checked and confirmed against one (1) actual 1998 Toyota
+HiAce; the MIT licence says "without warranty of any kind", and this section exists
+to explain why we mean it. If something's broken, it's probably the robot's fault —
+open an issue. If it's excellent, that was the human's vibes doing the heavy lifting.
+
 ## Development
 
 ```console
