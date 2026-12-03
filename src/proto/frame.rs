@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn encode_ping_matches_golden_vector() {
-        assert_eq!(encode_frame(PING_PAYLOAD), PING_WIRE);
+        assert_eq!(encode_frame(PING_PAYLOAD).as_slice(), PING_WIRE);
     }
 
     #[test]
@@ -144,7 +144,7 @@ mod tests {
         let wire = encode_frame(PING_PAYLOAD);
         let mut p = FrameParser::new();
         p.push(&wire);
-        assert_eq!(p.next_frame().unwrap().unwrap(), PING_PAYLOAD);
+        assert_eq!(p.next_frame().unwrap().unwrap().as_slice(), PING_PAYLOAD);
         assert!(p.next_frame().unwrap().is_none());
     }
 
@@ -156,7 +156,7 @@ mod tests {
             p.push(chunk);
         }
         let payload = p.next_frame().unwrap().unwrap();
-        assert_eq!(payload, &[66, 123, 0, 0, 0, 0, 255, 255]);
+        assert_eq!(payload.as_slice(), &[66u8, 123, 0, 0, 0, 0, 255, 255][..]);
     }
 
     #[test]
@@ -177,7 +177,7 @@ mod tests {
                 Err(_) => continue,
             }
         }
-        assert_eq!(got.unwrap(), PING_PAYLOAD);
+        assert_eq!(got.unwrap().as_slice(), PING_PAYLOAD);
     }
 
     #[test]
