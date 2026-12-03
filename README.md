@@ -4,17 +4,21 @@
 Bluetooth dongle, and a laptop you can make look *extremely* cool at the servo.
 
 ```
-                       ____________________________
-                ______/                            \
-        ______ /         T O Y O B D 1               \
- ··O*  |    |   ___                                |
-       |    |  |   |     HiAce Super Custom          |
-       |    |__|___|________________________________|
-       |____________________________________________|
-          (|)                     (\)
-
-     87 km/h   1850 rpm   ECT  88°C
+                        ____________________________
+                 ______/                            \
+         ______ /         T O Y O B D 1               \
+  ·oO*  |    |   ___                                |
+        |    |  |   |     HiAce Super Custom          |
+        |    |__|___|________________________________|
+        |____________________________________________|
+           (|)                     (|)
+      33 km/h   2925 rpm   ECT  21°C
 ```
+
+![toyobd1-tui dashboard — captured from the app running in mock mode](docs/screenshot.png)
+
+*(That one's the real thing — vroom, etc. The art above is what it looks like in a plain`
+`terminal with the colours off.)*
 
 Yes, that's a little ASCII van with spinning wheels, exhaust puffs and suspension
 bounce (moon-buggy style). It accelerates with your RPM, gets smokier under throttle,

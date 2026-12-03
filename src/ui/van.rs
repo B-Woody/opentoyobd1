@@ -36,9 +36,9 @@ pub fn van_lines(app: &App) -> Vec<Line<'static>> {
 
     // exhaust puffs drift at a rate proportional to RPM, fading out
     let fume_rate = 3.0 + rpm / 80.0;
-    let mut fume = String::with_capacity(7);
-    for i in 0..7 {
-        let idx = ((app.van_phase * fume_rate) as usize + i * 2) % FUME_FRAMES.len();
+    let mut fume = String::with_capacity(4);
+    for i in 0..4 {
+        let idx = ((app.van_phase * fume_rate) as usize + i) % FUME_FRAMES.len();
         fume.push(FUME_FRAMES[idx]);
     }
 
