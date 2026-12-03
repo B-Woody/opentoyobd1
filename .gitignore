@@ -1,0 +1,12 @@
+# Build output
+/target
+
+# Toolchains / vendored binaries (stay local — too big for GitHub)
+/tools/
+
+# Original APK & decompiled sources (copyrighted app — keep local only)
+/apk/
+/decompiled/
+
+# Logs & scratch
+*.log
