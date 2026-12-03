@@ -493,13 +493,16 @@ consumption; reset on demand. Sample at ~1 Hz — faster just adds noise.
 
 ## 12. Device variants: type-1 and ELM327 modes
 
-This section describes the **Android app**, not modes implemented by the current Rust or Python clients. The vendor app selects one of several readers:
+OpenTOYOBD1 supports the native protocol (§4–§11) **and** the type-1 stream
+described below — pass `--protocol type1` (or `connection.protocol = "type1"`)
+for a type-1 reader. ELM327 boxes are documented here but not supported. The
+vendor app selects a reader per device:
 
 | Family | Protocol | Notes |
 |---|---|---|
 | TOYOCOM / TOYOSRS (native) | §4–§11 of this guide | the main event; CRC-framed |
-| "type 1" readers | **fixed 13-byte records**, no framing, no CRC, no commands | pure stream |
-| ELM327-style (some newer boxes) | ASCII AT/PID commands | see below |
+| "type 1" readers (OBD1READ) | **fixed 13-byte records**, no framing, no CRC, no commands | pure stream; supported |
+| ELM327-style (some newer boxes) | ASCII AT/PID commands | not supported |
 
 ### Type-1: 13-byte raw records
 
@@ -514,6 +517,8 @@ This section describes the **Android app**, not modes implemented by the current
   the adapter/vehicle pair changed — the app treats it as a hard error unless a
   "trash data" preference is set).
 - Values map through the same math as §9.
+- A ready-made listener lives at [`tools/type1_probe.py`](../tools/type1_probe.py);
+  OpenTOYOBD1 itself reads this stream with `--protocol type1`.
 
 ### ELM327-style boxes
 

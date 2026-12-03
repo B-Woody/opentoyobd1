@@ -50,7 +50,7 @@ A Linux terminal dashboard for compatible pre-OBD-II Toyota readers:
   newest log with `i` on the Trip tab. The report skips gaps over three seconds and
   estimates economy only where both speed and fuel were measured. Android import is a
   format target, not a tested result; see [CSV details](docs/PROTOCOL-GUIDE.md#13-csv-log-format-interoperability).
-- Auto-reconnect, keep-alive pings, and RFCOMM transport — the works.
+- Auto-reconnect, keep-alive pings (native readers), and RFCOMM transport — the works.
 
 ## Quick start
 
@@ -65,6 +65,9 @@ $ ./target/release/toyobd1-tui --mock
 
 # Real adapter (find its MAC with bluetoothctl):
 $ ./target/release/toyobd1-tui --mac 98:DA:60:XX:XX:XX
+
+# OBD1READ readers (13-byte stream):
+$ ./target/release/toyobd1-tui --mac 98:DA:60:XX:XX:XX --protocol type1
 ```
 
 Press **1–4** to switch tabs, **?** for help, **q** to leave. That's 90% of it.
@@ -85,8 +88,11 @@ directly; do not bind `/dev/rfcomm0` first. It defaults to channel 1; if your ad
 advertises another channel, use `--channel N`. A real connection or write can
 briefly block the screen while Linux waits on the radio.
 
-The TUI reads the native CRC-framed stream. The protocol guide also describes the
-vendor’s type-1 and ELM327 readers; neither is a working fallback in this release.
+Both reader generations are supported: the native CRC-framed stream
+(TOYOCOM/TOYOSRS) and the 13-byte **OBD1READ** stream — pick the latter with
+`--protocol type1` (or `connection.protocol = "type1"`). ELM327 boxes are not
+supported. Type-1 readers are never written to, and their frames arrive about
+1.3 s apart.
 
 ## Keybindings
 

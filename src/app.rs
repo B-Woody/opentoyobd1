@@ -3,11 +3,12 @@
 //! UI-agnostic: the TUI renders from this state, and tests drive it directly
 //! (feed it mock frames, poke at channels/trip/CEL).
 
-use crate::config::Config;
+use crate::config::{Config, Protocol};
 use crate::proto::decode::{Decoded, decode_payload};
 use crate::proto::frame::{FrameParser, encode_frame};
 use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
+use crate::proto::type1::{self, Type1Parser};
 use crate::transport::TransportEvent;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -234,6 +235,15 @@ pub enum ConnState {
     Reconnecting(u8),
 }
 
+/// How the adapter's byte stream is framed (chosen at startup from config).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    /// CRC-framed TOYOCOM/TOYOSRS protocol (also what the simulator emits).
+    Native,
+    /// Bare 13-byte OBD1READ stream; nothing is ever sent to the reader.
+    Type1,
+}
+
 // ---------------------------------------------------------------------------
 // App
 // ---------------------------------------------------------------------------
@@ -242,6 +252,9 @@ pub struct App {
     pub cfg: Config,
     pub mock: bool,
     pub parser: FrameParser,
+    /// Type-1 readers chunk into bare 13-byte frames instead.
+    type1: Type1Parser,
+    read_mode: ReadMode,
     pub telemetry: Telemetry,
     pub trip: Trip,
     pub cel_log: VecDeque<CelEvent>,
@@ -267,10 +280,17 @@ pub struct App {
 impl App {
     pub fn new(cfg: Config, mock: bool) -> Self {
         let telemetry = Telemetry::new(&cfg);
+        // The simulator speaks the native framing; only real links honour type1.
+        let read_mode = match (mock, cfg.connection.protocol) {
+            (false, Protocol::Type1) => ReadMode::Type1,
+            _ => ReadMode::Native, // Auto/Native; elm327 is rejected before App::new
+        };
         Self {
             cfg,
             mock,
             parser: FrameParser::new(),
+            type1: Type1Parser::new(),
+            read_mode,
             telemetry,
             trip: Trip::default(),
             cel_log: VecDeque::new(),
@@ -297,7 +317,11 @@ impl App {
         self.trip.instant_lph = self.fuel_rate_lph().unwrap_or(f32::NAN);
         let spd = self.channel_value(GaugeCode::Speed).unwrap_or(0.0);
         self.van_phase = (self.van_phase + (2.0 + spd * 0.4) * dt as f32) % 1000.0;
-        if self.conn == ConnState::Connected && self.t >= self.next_ping_t {
+        // Type-1 readers are never sent anything (vendor behaviour: pure stream).
+        if self.read_mode == ReadMode::Native
+            && self.conn == ConnState::Connected
+            && self.t >= self.next_ping_t
+        {
             self.pending_ping = true;
             self.next_ping_t = self.t + self.cfg.connection.ping_interval_s as f64;
         }
@@ -495,18 +519,28 @@ impl App {
         }
     }
 
-    /// Feed raw bytes from the adapter into the frame parser at logical time `t`.
+    /// Feed raw bytes from the adapter into the parser at logical time `t`.
     pub fn feed_at(&mut self, t: f64, bytes: &[u8]) {
-        self.parser.push(bytes);
-        loop {
-            let next = self.parser.next_frame();
-            match next {
-                Ok(Some(payload)) => {
-                    let d = decode_payload(&payload);
-                    self.apply_decoded_inner(t, d);
+        match self.read_mode {
+            ReadMode::Native => {
+                self.parser.push(bytes);
+                loop {
+                    let next = self.parser.next_frame();
+                    match next {
+                        Ok(Some(payload)) => {
+                            let d = decode_payload(&payload);
+                            self.apply_decoded_inner(t, d);
+                        }
+                        Ok(None) => break,
+                        Err(_) => self.telemetry.frame_errors += 1,
+                    }
                 }
-                Ok(None) => break,
-                Err(_) => self.telemetry.frame_errors += 1,
+            }
+            ReadMode::Type1 => {
+                self.type1.push(bytes);
+                while let Some(frame) = self.type1.next_frame() {
+                    self.apply_type1_frame(t, &frame);
+                }
             }
         }
     }
@@ -563,20 +597,17 @@ impl App {
         }
     }
 
-    fn apply_single(&mut self, t: f64, code: GaugeCode, raw: u8) {
-        if matches!(
-            code,
-            GaugeCode::Speed | GaugeCode::Injector | GaugeCode::Rpm
-        ) {
-            // End the interval before consuming the new reading, so a sample is
-            // never counted against its own timestamp. A reading counts while
-            // fresh; a gap longer than the window is never backfilled.
-            self.trip.integrate(
-                t,
-                self.fresh_value_at(t, GaugeCode::Speed),
-                self.flow_lph_at(t),
-            );
+    /// Apply one type-1 frame: same channels, trip and logging plumbing as a
+    /// native batch — only the wire format differs.
+    fn apply_type1_frame(&mut self, t: f64, frame: &[u8; 13]) {
+        self.telemetry.frames_seen += 1;
+        self.last_frame_t = t;
+        for (code, raw, val) in type1::decode_frame(frame, &self.cfg.vehicle) {
+            self.apply_gauge(t, code, raw, val);
         }
+    }
+
+    fn apply_single(&mut self, t: f64, code: GaugeCode, raw: u8) {
         let v = &self.cfg.vehicle;
         let val = match code {
             GaugeCode::Injector => gauges::inj_ms(raw),
@@ -591,8 +622,27 @@ impl App {
             GaugeCode::Bs1 | GaugeCode::Bs2 | GaugeCode::Ecu => raw as f32,
             _ => raw as f32,
         };
+        self.apply_gauge(t, code, u16::from(raw), val);
+    }
+
+    /// Shared gauge plumbing: end the trip interval, store the sample, refresh
+    /// the live fuel rate. Never backdates its value; both readers land here.
+    fn apply_gauge(&mut self, t: f64, code: GaugeCode, raw: u16, val: f32) {
+        if matches!(
+            code,
+            GaugeCode::Speed | GaugeCode::Injector | GaugeCode::Rpm
+        ) {
+            // End the interval before consuming the new reading, so a sample is
+            // never counted against its own timestamp. A reading counts while
+            // fresh; a gap longer than the window is never backfilled.
+            self.trip.integrate(
+                t,
+                self.fresh_value_at(t, GaugeCode::Speed),
+                self.flow_lph_at(t),
+            );
+        }
         if let Some(c) = self.telemetry.channels.get_mut(&code) {
-            c.set(raw as u16, val, t);
+            c.set(raw, val, t);
         }
         if matches!(code, GaugeCode::Rpm | GaugeCode::Injector) {
             self.trip.instant_lph = self.fuel_rate_lph().unwrap_or(f32::NAN);
@@ -1403,5 +1453,68 @@ mod tests {
             data: encode_frame(&[73, 72]),
         });
         assert!((app.trip.distance_km - 0.020).abs() < 1e-8);
+    }
+
+    // ---- type-1 (OBD1READ) reader mode ----
+
+    /// First frame captured from Woody's van (idle, cold, parked) — the
+    /// literal bytes the probe logged off real hardware.
+    const VAN_FRAME: [u8; 13] = [
+        0x80, 0x95, 0x47, 0x00, 0x1c, 0x46, 0xe3, 0x18, 0x00, 0xcd, 0x00, 0x00, 0x8a,
+    ];
+
+    fn type1_log_app(label: &str) -> App {
+        let mut cfg = Config::default();
+        cfg.connection.protocol = Protocol::Type1;
+        cfg.logging.directory = crate::testutil::temp_dir(label);
+        App::new(cfg, false)
+    }
+
+    #[test]
+    fn type1_frames_drive_channels_trip_and_logging() {
+        let mut app = type1_log_app("type1-log");
+        app.on_transport(TransportEvent::Connected("test".into()));
+        app.feed_at(0.0, &VAN_FRAME);
+        app.start_logging().unwrap();
+        app.tick(1.0);
+        app.feed_at(1.3, &VAN_FRAME);
+        app.tick(0.4);
+        assert_eq!(app.telemetry.frames_seen, 2);
+        assert_eq!(app.channel_value(GaugeCode::Rpm), Some(700.0));
+        assert_eq!(app.channel_value(GaugeCode::Speed), Some(0.0));
+        assert_eq!(app.channel_value(GaugeCode::Bs2), Some(138.0));
+        // Fuel integrates across the ~1.3 s frame gap; speed 0 means no distance.
+        assert!(app.trip.fuel_l > 0.0, "fuel {}", app.trip.fuel_l);
+        assert_eq!(app.trip.distance_km, 0.0);
+        assert_eq!(app.logging_rows(), 1);
+        let path = app.logger.as_ref().unwrap().path.clone();
+        app.stop_logging().unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        let row = text
+            .split_once("\"raw_data_ahead\"\n")
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap();
+        let cols: Vec<_> = row.split(',').map(|c| c.trim_matches('"')).collect();
+        assert_eq!((cols[2], cols[5], cols[9]), ("149", "28", "0"));
+        std::fs::remove_dir_all(app.cfg.logging.directory).unwrap();
+    }
+
+    #[test]
+    fn type1_never_writes_to_the_reader() {
+        let mut app = type1_log_app("type1-ping");
+        app.on_transport(TransportEvent::Connected("test".into()));
+        app.tick(30.0);
+        assert!(
+            app.take_ping().is_none(),
+            "type-1 readers must not be written to"
+        );
+
+        let mut native = App::new(Config::default(), false);
+        native.on_transport(TransportEvent::Connected("test".into()));
+        native.tick(30.0);
+        assert!(native.take_ping().is_some(), "native keep-alive still runs");
     }
 }

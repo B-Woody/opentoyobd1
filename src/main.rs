@@ -37,6 +37,9 @@ struct Cli {
     /// Adapter Bluetooth MAC (AA:BB:CC:DD:EE:FF) — skips the interactive scanner.
     #[arg(long)]
     mac: Option<String>,
+    /// Reader protocol: auto (default), native, or type1 (OBD1READ 13-byte stream).
+    #[arg(long)]
+    protocol: Option<String>,
     /// RFCOMM channel override (SPP is usually 1).
     #[arg(long)]
     channel: Option<u8>,
@@ -60,6 +63,18 @@ fn main() -> anyhow::Result<()> {
     };
     if let Some(mac) = cli.mac.clone() {
         cfg.connection.device_mac = Some(mac);
+    }
+    if let Some(p) = cli.protocol.as_deref() {
+        cfg.connection.protocol = match p {
+            "auto" => Protocol::Auto,
+            "native" => Protocol::Native,
+            "type1" => Protocol::Type1,
+            other => {
+                return Err(anyhow::anyhow!(
+                    "unknown --protocol `{other}` (expected auto, native or type1)"
+                ));
+            }
+        };
     }
     if let Some(ch) = cli.channel {
         cfg.connection.rfcomm_channel = ch;
@@ -230,17 +245,13 @@ impl Link {
 }
 
 fn check_real_protocol(protocol: Protocol) -> std::io::Result<()> {
-    let unsupported = match protocol {
-        Protocol::Auto | Protocol::Native => return Ok(()),
-        Protocol::Elm327 => "elm327",
-        Protocol::Type1 => "type1",
-    };
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        format!(
-            "connection.protocol = {unsupported} is not supported; this client reads native framed adapters only"
-        ),
-    ))
+    match protocol {
+        Protocol::Auto | Protocol::Native | Protocol::Type1 => Ok(()),
+        Protocol::Elm327 => Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "connection.protocol = elm327 is not supported; this client reads native framed adapters and the type-1 OBD1READ stream",
+        )),
+    }
 }
 
 fn run(
@@ -519,17 +530,16 @@ mod connection_tests {
 
     #[test]
     fn unsupported_real_protocol_is_reported_before_socket_setup() {
-        for protocol in [Protocol::Elm327, Protocol::Type1] {
-            let mut cfg = Config::default();
-            cfg.connection.protocol = protocol;
-            let mut app = App::new(cfg, false);
-            let mut link = Link::default();
-            link.start_real::<RfcommTransport>(&mut app, "fixture", |_, _| {
-                panic!("opened unsupported transport")
-            });
-            assert_eq!(app.conn, ConnState::Disconnected);
-            assert!(app.status.contains("not supported"), "{}", app.status);
-            assert!(link.live.is_none() && link.target.is_none());
-        }
+        // Type1 readers are supported now; only elm327 is rejected up front.
+        let mut cfg = Config::default();
+        cfg.connection.protocol = Protocol::Elm327;
+        let mut app = App::new(cfg, false);
+        let mut link = Link::default();
+        link.start_real::<RfcommTransport>(&mut app, "fixture", |_, _| {
+            panic!("opened unsupported transport")
+        });
+        assert_eq!(app.conn, ConnState::Disconnected);
+        assert!(app.status.contains("not supported"), "{}", app.status);
+        assert!(link.live.is_none() && link.target.is_none());
     }
 }

@@ -73,7 +73,8 @@ impl Config {
 pub struct Connection {
     /// Adapter Bluetooth MAC, e.g. "98:DA:60:07:6B:00". `None` = pick at runtime.
     pub device_mac: Option<String>,
-    /// Native framing is supported. Auto currently selects it without probing a device.
+    /// Reader framing: `auto`/`native` = CRC-framed TOYOCOM/TOYOSRS adapters;
+    /// `type1` = the 13-byte OBD1READ stream. Auto selects native.
     pub protocol: Protocol,
     pub auto_reconnect: bool,
     /// App behaviour: 5 reconnect attempts.
@@ -106,7 +107,7 @@ pub enum Protocol {
     Native,
     /// ELM327 ASCII mode.
     Elm327,
-    /// 13-byte raw stream (type-1 devices).
+    /// 13-byte raw stream (OBD1READ readers, e.g. the chidoken device list).
     Type1,
 }
 
