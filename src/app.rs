@@ -6,7 +6,7 @@
 use crate::config::{Config, Vehicle};
 use crate::proto::decode::{decode_payload, Decoded};
 use crate::proto::frame::{encode_frame, FrameParser};
-use crate::proto::gauges::{self, Metering};
+use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
 use crate::transport::TransportEvent;
 use std::collections::{HashMap, VecDeque};
@@ -55,15 +55,6 @@ impl Channel {
     }
 }
 
-fn metering_unit(m: Metering) -> &'static str {
-    match m {
-        Metering::Vaf5v | Metering::Other5v => "V",
-        Metering::MapNa | Metering::MapTurbo | Metering::MapSt205 => "kPa",
-        Metering::Maf510 | Metering::Maf100 => "g/s",
-        Metering::Vaf3vzCfm => "CFM",
-    }
-}
-
 pub struct Telemetry {
     pub channels: HashMap<GaugeCode, Channel>,
     pub frames_seen: u64,
@@ -82,7 +73,7 @@ impl Telemetry {
         put(GaugeCode::Injector, "Injector", "ms");
         put(GaugeCode::Ignition, "Ignition", "°");
         put(GaugeCode::Iac, "IAC", "%");
-        put(GaugeCode::Vaf, "Air", metering_unit(cfg.vehicle.metering));
+        put(GaugeCode::Vaf, "Air", gauges::metering_unit(cfg.vehicle.metering));
         put(GaugeCode::Coolant, "Coolant", "°C");
         put(GaugeCode::Tps, "Throttle", "%");
         put(GaugeCode::Speed, "Speed", "km/h");
@@ -233,6 +224,7 @@ pub struct App {
     pub last_frame_t: f64,
     pub last_log_t: f64,
     pub van_phase: f32,
+    pub logger: Option<crate::log::CsvLogger>,
 }
 
 impl App {
@@ -255,6 +247,7 @@ impl App {
             last_frame_t: 0.0,
             last_log_t: 0.0,
             van_phase: 0.0,
+            logger: None,
         }
     }
 
@@ -275,6 +268,74 @@ impl App {
             self.pending_ping = false;
             encode_frame(b"PING")
         })
+    }
+
+    /// Start CSV recording (creates `logging.directory` if needed).
+    pub fn start_logging(&mut self) -> std::io::Result<()> {
+        let meta = crate::log::LogMeta {
+            vehicle: if self.cfg.vehicle.description.is_empty() {
+                "Toyota OBD1".into()
+            } else {
+                self.cfg.vehicle.description.clone()
+            },
+            mac: if self.device_name.is_empty() {
+                "UNKNOWN".into()
+            } else {
+                self.device_name.clone()
+            },
+        };
+        let dir = self.cfg.logging.directory.clone();
+        self.logger = Some(crate::log::CsvLogger::create(&dir, &meta)?);
+        Ok(())
+    }
+
+    pub fn stop_logging(&mut self) -> std::io::Result<()> {
+        if let Some(mut l) = self.logger.take() {
+            l.finish()?;
+        }
+        Ok(())
+    }
+
+    pub fn logging_rows(&self) -> u64 {
+        self.logger.as_ref().map(|l| l.rows).unwrap_or(0)
+    }
+
+    /// Append a rate-limited (1 Hz) raw sample to the CSV log.
+    fn maybe_log_row(&mut self) {
+        if self.logger.is_none() || self.t - self.last_log_t < 1.0 {
+            return;
+        }
+        self.last_log_t = self.t;
+        let raw = |code: GaugeCode| -> u16 {
+            self.telemetry
+                .channels
+                .get(&code)
+                .map(|c| c.raw)
+                .unwrap_or(0)
+        };
+        let row = crate::log::RawRow {
+            obj_id: self.logging_rows() as i64 + 1,
+            ecu: raw(GaugeCode::Ecu),
+            inj: raw(GaugeCode::Injector),
+            ign: raw(GaugeCode::Ignition),
+            iac: raw(GaugeCode::Iac),
+            rpm: raw(GaugeCode::Rpm),
+            vaf: raw(GaugeCode::Vaf),
+            ect: raw(GaugeCode::Coolant),
+            tps: raw(GaugeCode::Tps),
+            spd: raw(GaugeCode::Speed),
+            ox1: raw(GaugeCode::O2Bank1),
+            ox2: raw(GaugeCode::O2Bank2),
+            bs1: raw(GaugeCode::Bs1),
+            bs2: raw(GaugeCode::Bs2),
+        };
+        let now = chrono::Local::now();
+        let ts = crate::log::fmt_ts(now);
+        let epoch = now.timestamp();
+        let desc = self.cfg.vehicle.description.clone();
+        if let Some(l) = self.logger.as_mut() {
+            let _ = l.row(&row, &ts, &desc, epoch);
+        }
     }
 
     pub fn on_transport(&mut self, ev: TransportEvent) {
@@ -385,11 +446,10 @@ impl App {
             c.set(raw as u16, val, self.t);
         }
         if code == GaugeCode::Rpm {
-            let inj = self
-                .channel_value(GaugeCode::Injector)
-                .unwrap_or(0.0);
+            let inj = self.channel_value(GaugeCode::Injector).unwrap_or(0.0);
             let spd = self.channel_value(GaugeCode::Speed).unwrap_or(0.0);
             self.trip.sample(self.t, val, inj, spd, &self.cfg.vehicle);
+            self.maybe_log_row();
         }
     }
 

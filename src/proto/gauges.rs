@@ -98,6 +98,16 @@ pub enum Metering {
     Maf100,
 }
 
+/// Display unit for a metering preset (used by the TUI).
+pub fn metering_unit(m: Metering) -> &'static str {
+    match m {
+        Metering::Vaf5v | Metering::Other5v => "V",
+        Metering::MapNa | Metering::MapTurbo | Metering::MapSt205 => "kPa",
+        Metering::Maf510 | Metering::Maf100 => "g/s",
+        Metering::Vaf3vzCfm => "CFM",
+    }
+}
+
 /// Curve for the 3VZ-FE AFM (Z/x.java `f802t`), raw → curve value (CFM·k).
 const VAF_CFM_CURVE: [(f32, f32); 23] = [
     (26.0, 160.0),
