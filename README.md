@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/B-Woody/opentoyobd1/actions/workflows/ci.yml/badge.svg)](https://github.com/B-Woody/opentoyobd1/actions/workflows/ci.yml)
 
-**Toyota OBD1 diagnostics in your terminal.** For 1990s Toyotas, a ZF-ScanTools-style Bluetooth dongle, and a laptop you can make look *extremely* cool at the servo.
+**Toyota OBD1 diagnostics in your terminal.** For 1990s Toyotas, a ZF-ScanTools-style Bluetooth dongle, and a laptop you can make look *extremely* cool while troubleshooting your shitbox.
 
 ```
  ██████╗ ██████╗ ███████╗███╗   ██╗████████╗ ██████╗ ██╗   ██╗ ██████╗ ██████╗ ██████╗  ██╗
@@ -17,9 +17,15 @@
 
 The van bounces, the wheels spin, and the numbers beside it come from the dashboard. Try `--mock` to see what it looks like.
 
-**Hardware-testing status, because honesty is cool:** the framing, gauge conversions, CSV handling and terminal rendering all have automated tests, and the protocol notes come from studying the Android app. Real-hardware coverage so far is exactly **one short bench session**: 1KZ-TE engine in my 1998 HiAce Super Custom KZH100G, engine idling and parked, through a ZF-ScanTools **OBD1READ** reader over Bluetooth on Linux. Provisional wiring, the proper connector still to be soldered on. Live frames arrived at the genuine Toyota OBD1 pace (~1.3 s apart), and that session's first frame is now a test vector in the suite.
+**Hardware-testing status:** the framing, gauge conversions, CSV handling and terminal rendering all have automated tests, and the protocol notes come from studying the Android app. Real-hardware coverage so far is exactly **one short bench session**: 1KZ-TE engine in my 1998 HiAce Super Custom KZH100G, engine idling and parked, through a ZF-ScanTools **OBD1READ** reader over Bluetooth on Linux. Provisional wiring, the proper connector still to be soldered on. Live frames arrived at the genuine Toyota OBD1 pace (~1.3 s apart), and that session's first frame is now a test vector in the suite.
 
 **What hasn't happened yet: any actual driving.** No long drive, no speed/fuel/economy check against a real tank, no O2-under-load or timing-light session. Treat those numbers as modelled until proven. The native (TOYOCOM/TOYOSRS) reader path is software-tested only, and the screenshot above is a simulator run, not a road test. Check vehicle-specific readings against the service manual before acting on them. Built with Hermes and a human who wanted the van to bounce a little more.
+
+## How this was actually made (and who to blame)
+
+Honesty time: the labour split on this project wasn't close. The human supplied a JDM HiAce, a Bluetooth dongle, some flying leads, a steady stream of sensor readings, and vibes. The AI — [Hermes](https://hermes-agent.nousresearch.com), an LLM agent running on a server in the same house — supplied the decompiling, the reverse engineering, the Rust, the maths, the tests, the protocol guide etc.
+
+Standard LLM disclaimer: **this could be total slop, use at your own risk**. Call it vibe coding if you like, except these vibes shipped with a test suite. It's slop that has been CI-checked and confirmed against one (1) actual JDM Toyota HiAce; the MIT licence says "without warranty of any kind", and this section exists to explain why we mean it. If something's broken, it's probably the robot's fault, open an issue.
 
 ## So what is this, actually?
 
@@ -36,7 +42,7 @@ A Linux terminal dashboard for compatible pre-OBD-II Toyota readers:
 
 ## The dongle, explained (and how to get one)
 
-The reader itself is a little Bluetooth translator box: a few **bare wires** on one end that land on your Toyota's pre-OBD-II diagnostic connector, a Classic Bluetooth serial port on the other. It isn't a computer — it's a microcontroller with a radio whose whole job is repeating what the ECU says, in one of two dialects this app speaks:
+The reader itself is a little Bluetooth translator box: a few **bare wires** on one end that land on your Toyota's pre-OBD-II diagnostic connector, a Classic Bluetooth serial port on the other. It isn't a computer, it's a microcontroller with a radio whose whole job is repeating what the ECU says, in one of two dialects this app speaks:
 
 | Generation | Personality | In this app |
 |---|---|---|
@@ -139,12 +145,6 @@ If you want a Pi dash, a garage logger, or your own reader, start with the [prot
 ## Credit where it's due
 
 Thanks to the creators at [ZF-ScanTools](https://zf-scantools.com/) for making the TOYOCOM and OBD1READ adapters and the [original TOYOBD1 Android app](https://play.google.com/store/apps/details?id=zfapps.toyobd1). Being able to see what the ECU is doing is a gift when you’re keeping an old Toyota on the road. OpenTOYOBD1 is an independent terminal client, not an official release.
-
-## How this was actually made (and who to blame)
-
-Honesty time: the labour split on this project wasn't close. The human supplied a JDM HiAce, a Bluetooth dongle, some flying leads, a steady stream of sensor readings, and vibes. The AI — [Hermes](https://hermes-agent.nousresearch.com), an LLM agent running on a server in the same house — supplied the decompiling, the reverse engineering, the Rust, the maths, the tests, the protocol guide etc.
-
-Standard LLM disclaimer: **this could be total slop, use at your own risk**. Call it vibe coding if you like, except these vibes shipped with a test suite. It's slop that has been CI-checked and confirmed against one (1) actual JDM Toyota HiAce; the MIT licence says "without warranty of any kind", and this section exists to explain why we mean it. If something's broken, it's probably the robot's fault, open an issue.
 
 ## Development
 
