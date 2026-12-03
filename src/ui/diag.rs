@@ -1,6 +1,7 @@
 //! Diagnostics — decoded DTC/CEL log + live ECU switch indicator LEDs.
 
 use crate::app::{App, STALE_AFTER_S};
+use crate::config::EcuFamily;
 use crate::dtc;
 use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
@@ -41,8 +42,13 @@ fn draw_cel_log(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
             Style::new().fg(Color::DarkGray).bold(),
         )));
         for ev in app.cel_log.iter().rev() {
-            let desc = dtc::describe(ev.early, ev.code).unwrap_or("(unknown code)");
-            let table = if ev.early { "early" } else { "standard" };
+            let ecu = app.cfg.vehicle.ecu;
+            let desc = dtc::describe_for(ecu, ev.early, ev.code).unwrap_or("(unknown code)");
+            let table = match (ecu, ev.early) {
+                (EcuFamily::EcdDiesel, _) => "ECD",
+                (EcuFamily::Petrol, true) => "early",
+                (EcuFamily::Petrol, false) => "standard",
+            };
             let received = format!("{:.0}s ago", app.t - ev.t);
             lines.push(Line::from(vec![
                 Span::styled(
@@ -83,16 +89,21 @@ fn draw_leds(f: &mut Frame, area: Rect, app: &App) {
     let b1 = raw(GaugeCode::Bs1);
     let b2 = raw(GaugeCode::Bs2);
 
+    let diesel = app.cfg.vehicle.ecu == EcuFamily::EcdDiesel;
     let mut lines: Vec<Line> = Vec::new();
     let muted = Style::new().fg(Color::DarkGray);
     if let Some(byte) = b2 {
-        switch_lines(&mut lines, byte);
+        switch_lines(&mut lines, byte, diesel);
     } else {
         lines.push(Line::styled("BS2: no recent switch or mixture data", muted));
     }
     lines.push(Line::from(""));
     if let Some(byte) = b1 {
-        engine_lines(&mut lines, byte);
+        if diesel {
+            ecd_correction_lines(&mut lines, byte);
+        } else {
+            engine_lines(&mut lines, byte);
+        }
     } else {
         lines.push(Line::styled("BS1: no recent engine-state data", muted));
     }
@@ -112,7 +123,7 @@ fn draw_leds(f: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn switch_lines(lines: &mut Vec<Line<'static>>, b2: u8) {
+fn switch_lines(lines: &mut Vec<Line<'static>>, b2: u8, diesel: bool) {
     lines.push(Line::from(Span::styled(
         " — switches (BS2) — ",
         Style::new().fg(Color::Cyan).bold(),
@@ -124,6 +135,14 @@ fn switch_lines(lines: &mut Vec<Line<'static>>, b2: u8) {
         "NSW  neutral start",
         gauges::bs2::neutral_start_switch(b2),
     ));
+    if diesel {
+        // ECD diesel: bits 4-6 are unused (no O2 sensors); bit 7 is DIAG.
+        lines.push(led(
+            "DIAG TE+E1 diagnostic terminal",
+            gauges::bs2::te_e1(b2),
+        ));
+        return;
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         " — mixture flags (BS2) — ",
@@ -167,6 +186,23 @@ fn engine_lines(lines: &mut Vec<Line<'static>>, b1: u8) {
         "O2FB O2 bank-2 feedback",
         gauges::bs1::o2_bank2_feedback(b1),
     ));
+}
+
+/// BS1 on Toyota ECD diesel ECUs: the repair manual's correction flags.
+fn ecd_correction_lines(lines: &mut Vec<Line<'static>>, b1: u8) {
+    lines.push(Line::from(Span::styled(
+        " — correction flags (BS1, ECD diesel) — ",
+        Style::new().fg(Color::Cyan).bold(),
+    )));
+    lines.push(led(
+        "S/TH intake throttle",
+        gauges::bs1_ecd::intake_throttle(b1),
+    ));
+    lines.push(led(
+        "EGR  exhaust gas recirculation",
+        gauges::bs1_ecd::egr(b1),
+    ));
+    lines.push(led("GLOW glow plug relay", gauges::bs1_ecd::glow_relay(b1)));
 }
 
 fn led(label: &str, active: bool) -> Line<'static> {

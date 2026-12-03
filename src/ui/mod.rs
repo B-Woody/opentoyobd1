@@ -841,6 +841,46 @@ mod tests {
     }
 
     #[test]
+    fn ecd_diesel_diagnostics_use_the_1kz_te_tables() {
+        use crate::app::CelEvent;
+        use crate::config::EcuFamily;
+        let mut cfg = Config::default();
+        cfg.vehicle.ecu = EcuFamily::EcdDiesel;
+        let mut app = App::new(cfg, true);
+        app.t = 10.0;
+        app.cel_log.push_back(CelEvent {
+            t: 9.0,
+            early: false,
+            code: 32,
+        });
+        // status bytes from the real HiAce 1KZ-TE idle capture (type1 VAN_FRAME)
+        for (code, raw) in [(GaugeCode::Bs1, 0x00_u16), (GaugeCode::Bs2, 0x8a)] {
+            let ch = app.telemetry.channels.get_mut(&code).unwrap();
+            ch.raw = raw;
+            ch.value = f32::from(raw);
+            ch.last_seen = app.t;
+        }
+        let ui = UiState {
+            tab: Tab::Diag,
+            ..UiState::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(118, 40)).unwrap();
+        let screen = screen_rows(render(&mut terminal, &app, &ui)).join("\n");
+        assert!(screen.contains("Correction resistor"), "{screen}");
+        assert!(screen.contains("ECD"), "{screen}");
+        assert!(!screen.contains("Airflow meter"), "{screen}");
+        assert!(screen.contains("correction flags"), "{screen}");
+        assert!(screen.contains("GLOW"), "{screen}");
+        // petrol-only labels are gone for a diesel
+        for petrol in ["CLOSED", "OPEN", "LEAN", "RICH", "knock"] {
+            assert!(
+                !screen.contains(petrol),
+                "petrol label {petrol:?} shown:\n{screen}"
+            );
+        }
+    }
+
+    #[test]
     fn compact_header_preserves_counters_and_readable_alarm_text() {
         let mut app = App::new(Config::default(), true);
         let ui = UiState::default();

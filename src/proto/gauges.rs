@@ -211,6 +211,25 @@ pub mod bs1 {
     }
 }
 
+/// BS1 on Toyota ECD diesel ECUs (1KZ-TE): the "correction flags"
+/// (補正フラグ), numbered 1-4 from bit 0, from the engine computer data page
+/// of Toyota publication 62582 (HiAce Repair Manual Supplement, Aug 1993),
+/// 1KZ-TE chapter p. 2-53. Bit 2 is unused.
+pub mod bs1_ecd {
+    /// Intake throttle sub-valve S/TH2 active.
+    pub fn intake_throttle(raw: u8) -> bool {
+        raw & 1 == 1
+    }
+    /// EGR active.
+    pub fn egr(raw: u8) -> bool {
+        raw & 2 == 2
+    }
+    /// Glow plug relay on.
+    pub fn glow_relay(raw: u8) -> bool {
+        raw & 8 == 8
+    }
+}
+
 /// BS2 status bits (`Z.c`).
 pub mod bs2 {
     pub fn starter(raw: u8) -> bool {
@@ -334,6 +353,16 @@ mod tests {
         assert!((ignition_deg(255, 0.0) + 89.4).abs() < 1e-4);
         // distributor offset shifts the value
         assert!((ignition_deg(0, 2.5) - 32.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ecd_correction_flags() {
+        assert!(bs1_ecd::intake_throttle(0b0000_0001));
+        assert!(bs1_ecd::egr(0b0000_0010));
+        assert!(bs1_ecd::glow_relay(0b0000_1000));
+        assert!(!bs1_ecd::glow_relay(0b0000_0100)); // bit 2 is unused
+        // the real HiAce idle capture has BS1 = 0x00: nothing active
+        assert!(!bs1_ecd::intake_throttle(0) && !bs1_ecd::egr(0) && !bs1_ecd::glow_relay(0));
     }
 
     #[test]

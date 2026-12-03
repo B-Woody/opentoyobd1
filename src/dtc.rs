@@ -4,6 +4,8 @@
 //! standard code set, gauge 204) — see `tools/analysis/04-trip-fuel-dtc-config.md` §2.2
 //! and PROTOCOL.md §5.5. Codes not present here are displayed by number.
 
+use crate::config::EcuFamily;
+
 /// Early codes (type 203, `cel_early_err_N`).
 const EARLY: &[(u16, &str)] = &[
     (1, "Normal Condition"),
@@ -62,6 +64,53 @@ const STANDARD: &[(u16, &str)] = &[
     (85, "TCM communication"),
 ];
 
+/// Toyota ECD (electronic diesel) codes, 1KZ-TE.
+///
+/// Source: Toyota publication 62582, "HiAce Repair Manual Supplement"
+/// (ハイエース 修理書/追補版, Aug 1993, covers Y-KZH100G/106G/106W/110G/116G/
+/// 120G/126G), chapter 2 "1KZ-TE engine", section "ECD system": diagnosis code
+/// tables on pp. 2-31 (normal mode) and 2-36 (test mode). Terminal names in
+/// brackets are engine-computer pins (pinout on p. 2-49).
+const ECD_DIESEL: &[(u16, &str)] = &[
+    (
+        12,
+        "RPM signal 1 - crank position sensor [TDC+/TDC-]: no crank-angle signal above 400 rpm",
+    ),
+    (
+        13,
+        "RPM signal 2 - pump speed sensor [NE+/NE-]: no NE signal above 680 rpm, or for 2 s after STA",
+    ),
+    (
+        14,
+        "Injection timing control [TCV]: timing 7 deg CA or more off target for 5 s (warm, feedback active)",
+    ),
+    (22, "Coolant temperature sensor circuit [THW]"),
+    (24, "Intake air temperature sensor circuit [THA]"),
+    (32, "Correction resistor circuit [VRP/VRT]"),
+    (
+        35,
+        "Turbo pressure sensor circuit [PIM]: boost signal abnormally low or high",
+    ),
+    (39, "Fuel temperature sensor circuit [THF]"),
+    (41, "Throttle position sensor circuit [IDL/VA]"),
+    (42, "Vehicle speed sensor circuit [SP1]"),
+    (43, "Starter signal circuit [STA] (test mode; not stored)"),
+    (
+        51,
+        "Switch condition signal [A/C, IDL, NSW] (test mode; not stored)",
+    ),
+];
+
+/// Look up a code for the configured ECU family. Diesel ECD ECUs use their
+/// own table regardless of the early/standard flag, since the numbers mean
+/// different faults.
+pub fn describe_for(ecu: EcuFamily, early: bool, code: u16) -> Option<&'static str> {
+    match ecu {
+        EcuFamily::Petrol => describe(early, code),
+        EcuFamily::EcdDiesel => ECD_DIESEL.iter().find(|(c, _)| *c == code).map(|(_, d)| *d),
+    }
+}
+
 /// Only look up codes in the indicated family. A number can mean two different faults.
 pub fn describe(early: bool, code: u16) -> Option<&'static str> {
     let table = if early { EARLY } else { STANDARD };
@@ -87,6 +136,27 @@ mod tests {
         );
         assert_eq!(describe(false, 78), Some("Fuel pump control circuit"));
         assert_eq!(describe(true, 999), None);
+    }
+
+    #[test]
+    fn ecd_diesel_codes_follow_the_1kz_te_manual() {
+        let d = |c| describe_for(EcuFamily::EcdDiesel, false, c).unwrap();
+        assert!(d(13).contains("pump speed sensor"));
+        assert!(d(14).contains("Injection timing"));
+        assert!(d(32).contains("Correction resistor"));
+        assert!(d(39).contains("Fuel temperature"));
+        // the early/standard flag doesn't change the diesel table
+        assert_eq!(
+            describe_for(EcuFamily::EcdDiesel, true, 14),
+            describe_for(EcuFamily::EcdDiesel, false, 14)
+        );
+        // codes not used by the ECD ECU stay unknown rather than borrowing a petrol meaning
+        assert!(describe_for(EcuFamily::EcdDiesel, false, 21).is_none());
+        // petrol behaviour is unchanged
+        assert_eq!(
+            describe_for(EcuFamily::Petrol, false, 32),
+            describe(false, 32)
+        );
     }
 
     #[test]
