@@ -2,12 +2,12 @@
 
 use crate::app::App;
 use crate::guide;
-use crate::ui::{centered, keybind_lines, UiState};
+use crate::ui::{UiState, centered, keybind_lines};
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
-use ratatui::Frame;
 
 pub fn draw(f: &mut Frame, app: &App, ui: &UiState, full: Rect) {
     let _ = app;

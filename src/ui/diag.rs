@@ -5,11 +5,11 @@ use crate::dtc;
 use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
 use crate::ui::UiState;
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
-use ratatui::Frame;
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     let cols = Layout::horizontal([Constraint::Min(44), Constraint::Length(46)]).split(area);
@@ -33,7 +33,10 @@ fn draw_cel_log(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         )));
     } else {
         lines.push(Line::from(Span::styled(
-            format!("{:<6} {:<44} {:<7} {:>6}", "code", "description", "type", "age"),
+            format!(
+                "{:<6} {:<44} {:<7} {:>6}",
+                "code", "description", "type", "age"
+            ),
             Style::new().fg(Color::DarkGray).bold(),
         )));
         for ev in app.cel_log.iter().rev() {
@@ -87,7 +90,10 @@ fn draw_leds(f: &mut Frame, area: Rect, app: &App) {
     lines.push(led("STA  starter", gauges::bs2::starter(b2)));
     lines.push(led("IDL  idle switch", gauges::bs2::idle_switch(b2)));
     lines.push(led("A/C  request", gauges::bs2::ac_on(b2)));
-    lines.push(led("NSW  neutral start", gauges::bs2::neutral_start_switch(b2)));
+    lines.push(led(
+        "NSW  neutral start",
+        gauges::bs2::neutral_start_switch(b2),
+    ));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         " — mixture flags (BS2) — ",
@@ -111,12 +117,24 @@ fn draw_leds(f: &mut Frame, area: Rect, app: &App) {
         " — engine state (BS1) — ",
         Style::new().fg(Color::Cyan).bold(),
     )));
-    lines.push(led("ASE  after-start enrichment", gauges::bs1::after_start_enrichment(b1)));
-    lines.push(led("WU   warm-up enrichment", gauges::bs1::warm_up_enrichment(b1)));
+    lines.push(led(
+        "ASE  after-start enrichment",
+        gauges::bs1::after_start_enrichment(b1),
+    ));
+    lines.push(led(
+        "WU   warm-up enrichment",
+        gauges::bs1::warm_up_enrichment(b1),
+    ));
     lines.push(led("KNK  knock detected", gauges::bs1::knocking_now(b1)));
     lines.push(flag("LOOP", gauges::bs1::open_loop(b1), "OPEN", "CLOSED"));
-    lines.push(led("ACC  acceleration enrichment", gauges::bs1::acceleration_enrichment(b1)));
-    lines.push(led("O2FB O2 bank-2 feedback", gauges::bs1::o2_bank2_feedback(b1)));
+    lines.push(led(
+        "ACC  acceleration enrichment",
+        gauges::bs1::acceleration_enrichment(b1),
+    ));
+    lines.push(led(
+        "O2FB O2 bank-2 feedback",
+        gauges::bs1::o2_bank2_feedback(b1),
+    ));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         format!(" BS1={b1:#010b}  BS2={b2:#010b}"),

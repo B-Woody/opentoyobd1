@@ -5,13 +5,13 @@
 
 use crate::app::App;
 use crate::proto::opcodes::GaugeCode;
-use crate::ui::{fmt_value, value_bounds, UiState};
+use crate::ui::{UiState, fmt_value, value_bounds};
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
 use ratatui::symbols::Marker;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph};
-use ratatui::Frame;
 
 /// Selectable series: (gauge, label, colour).
 pub const SERIES: &[(GaugeCode, &str, Color)] = &[
@@ -76,7 +76,12 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     let chart = Chart::new(datasets)
         .block(Block::bordered().title(" history — normalised 0-100% (space = toggle series) "))
         .x_axis(Axis::default().title("samples").bounds([0.0, 600.0]))
-        .y_axis(Axis::default().title("%").bounds([0.0, 100.0]).labels(["0", "50", "100"]));
+        .y_axis(
+            Axis::default()
+                .title("%")
+                .bounds([0.0, 100.0])
+                .labels(["0", "50", "100"]),
+        );
     f.render_widget(chart, chart_area);
 
     // --- series list ----------------------------------------------------------

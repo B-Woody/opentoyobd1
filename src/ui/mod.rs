@@ -12,11 +12,11 @@ use crate::config::Config;
 use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
 use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Tabs};
-use ratatui::Frame;
 
 // ---------------------------------------------------------------------------
 // State
@@ -167,7 +167,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
             .channel_value(GaugeCode::Rpm)
             .map(|r| r >= app.cfg.warnings.rpm_high as f32)
             .unwrap_or(false);
-    let flash_on = crit && (ui.flash / 8) % 2 == 0;
+    let flash_on = crit && (ui.flash / 8).is_multiple_of(2);
     let base = if flash_on {
         Style::new().bg(Color::Red).fg(Color::White)
     } else {
@@ -180,9 +180,10 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         ConnState::Connected => Span::styled("● connected", Style::new().fg(Color::Green)),
         ConnState::Connecting => Span::styled("◌ connecting", Style::new().fg(Color::Yellow)),
         ConnState::Disconnected => Span::styled("○ offline", Style::new().fg(Color::Red)),
-        ConnState::Reconnecting(n) => {
-            Span::styled(format!("◌ reconnecting {n}"), Style::new().fg(Color::Yellow))
-        }
+        ConnState::Reconnecting(n) => Span::styled(
+            format!("◌ reconnecting {n}"),
+            Style::new().fg(Color::Yellow),
+        ),
     };
     let device = if !app.device_name.is_empty() {
         app.device_name.clone()
@@ -197,17 +198,17 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         conn,
         Span::raw(format!(" {device} ")),
         Span::styled(
-            format!(
-                "t={:.0}s frames={} ",
-                app.t, app.telemetry.frames_seen
-            ),
+            format!("t={:.0}s frames={} ", app.t, app.telemetry.frames_seen),
             Style::new().fg(Color::DarkGray),
         ),
     ]);
     f.render_widget(Paragraph::new(left).style(base), cols[0]);
 
     let warn_line = if warnings.is_empty() {
-        Line::from(Span::styled("all systems nominal ", Style::new().fg(Color::Green)))
+        Line::from(Span::styled(
+            "all systems nominal ",
+            Style::new().fg(Color::Green),
+        ))
     } else {
         Line::from(Span::styled(
             format!("⚠ {} ", warnings.join(" · ")),
@@ -215,13 +216,18 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         ))
     };
     f.render_widget(
-        Paragraph::new(warn_line).style(base).alignment(Alignment::Right),
+        Paragraph::new(warn_line)
+            .style(base)
+            .alignment(Alignment::Right),
         cols[1],
     );
 }
 
 fn draw_tabs(f: &mut Frame, area: Rect, ui: &UiState) {
-    let titles = Tab::ALL.iter().map(|t| Line::from(t.title())).collect::<Vec<_>>();
+    let titles = Tab::ALL
+        .iter()
+        .map(|t| Line::from(t.title()))
+        .collect::<Vec<_>>();
     let tabs = Tabs::new(titles)
         .select(ui.tab.index())
         .highlight_style(Style::new().fg(Color::Yellow).bold())
@@ -259,10 +265,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         format!(" {}", app.status),
         Style::new().fg(Color::DarkGray),
     ));
-    f.render_widget(
-        Paragraph::new(vec![Line::from(spans), status]),
-        area,
-    );
+    f.render_widget(Paragraph::new(vec![Line::from(spans), status]), area);
 }
 
 fn draw_inspect(f: &mut Frame, app: &App, code: GaugeCode, ui: &UiState, area: Rect) {
@@ -355,10 +358,10 @@ pub fn handle_key(ui: &mut UiState, key: KeyEvent) -> Action {
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    if let Some(s) = ui.scanner.as_mut() {
-                        if !s.devices.is_empty() {
-                            s.selected = (s.selected + 1).min(s.devices.len() - 1);
-                        }
+                    if let Some(s) = ui.scanner.as_mut()
+                        && !s.devices.is_empty()
+                    {
+                        s.selected = (s.selected + 1).min(s.devices.len() - 1);
                     }
                 }
                 KeyCode::Enter => {
@@ -524,7 +527,11 @@ pub fn fmt_value(code: GaugeCode, cfg: &Config, value: f32) -> String {
         GaugeCode::Iac | GaugeCode::Tps => format!("{value:.0}%"),
         GaugeCode::Vaf => format!("{value:.1} {}", gauges::metering_unit(cfg.vehicle.metering)),
         GaugeCode::O2Bank1 | GaugeCode::O2Bank2 => format!("{value:+.0}%"),
-        GaugeCode::Battery | GaugeCode::Ts | GaugeCode::Vf2 | GaugeCode::Ab | GaugeCode::Vf1
+        GaugeCode::Battery
+        | GaugeCode::Ts
+        | GaugeCode::Vf2
+        | GaugeCode::Ab
+        | GaugeCode::Vf1
         | GaugeCode::Tc => format!("{value:.2} V"),
         GaugeCode::Tt => format!("{value:.0}"),
         _ => format!("{value:.0}"),
@@ -550,8 +557,11 @@ pub fn value_bounds(code: GaugeCode) -> (f32, f32) {
     }
 }
 
-/// Bar ratio 0-1 for a channel value.
+/// Bar ratio 0-1 for a channel value (NaN-safe — fresh channels read NaN).
 pub fn bar_ratio(code: GaugeCode, value: f32) -> f64 {
+    if value.is_nan() {
+        return 0.0;
+    }
     let (min, max) = value_bounds(code);
     (((value - min) / (max - min)).clamp(0.0, 1.0)) as f64
 }
@@ -633,7 +643,10 @@ mod tests {
             Action::None
         ));
         assert_eq!(ui.tab, Tab::Graphs);
-        assert!(matches!(handle_key(&mut ui, key(KeyCode::Esc)), Action::Quit));
+        assert!(matches!(
+            handle_key(&mut ui, key(KeyCode::Esc)),
+            Action::Quit
+        ));
     }
 
     #[test]

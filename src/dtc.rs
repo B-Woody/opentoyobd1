@@ -39,7 +39,10 @@ pub const LIVE: &[(u16, &str)] = &[
     (28, "No. 2 Oxygen Sensor signal"),
     (31, "MAP or VAF sensor circuit"),
     (32, "Airflow meter"),
-    (34, "Turbocharger (TC) wastegate pressure sensor - high pressure"),
+    (
+        34,
+        "Turbocharger (TC) wastegate pressure sensor - high pressure",
+    ),
     (35, "Turbocharger (TC) - open or short on (PIM) line"),
     (41, "Throttle position (TP) sensor circuit"),
     (42, "Vehicle speed sensor (VSS) circuit"),
@@ -75,8 +78,7 @@ pub fn describe(stored: bool, code: u16) -> Option<&'static str> {
 }
 
 /// Fuel pump is not a status bit on this protocol — it appears as code 78.
-pub const FUEL_PUMP_NOTE: &str =
-    "Fuel pump isn't a live status bit on this protocol — watch DTC 78 (fuel pump control circuit).";
+pub const FUEL_PUMP_NOTE: &str = "Fuel pump isn't a live status bit on this protocol — watch DTC 78 (fuel pump control circuit).";
 
 #[cfg(test)]
 mod tests {
@@ -84,8 +86,14 @@ mod tests {
 
     #[test]
     fn known_codes_resolve() {
-        assert_eq!(describe(true, 4), Some("Engine Coolant Temperature Sensor signal"));
-        assert_eq!(describe(false, 21), Some("Heated oxygen sensor (HO2S) - front circuit"));
+        assert_eq!(
+            describe(true, 4),
+            Some("Engine Coolant Temperature Sensor signal")
+        );
+        assert_eq!(
+            describe(false, 21),
+            Some("Heated oxygen sensor (HO2S) - front circuit")
+        );
         assert_eq!(describe(false, 78), Some("Fuel pump control circuit"));
         assert_eq!(describe(true, 999), None);
     }

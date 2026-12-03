@@ -4,8 +4,8 @@
 //! (feed it mock frames, poke at channels/trip/CEL).
 
 use crate::config::{Config, Vehicle};
-use crate::proto::decode::{decode_payload, Decoded};
-use crate::proto::frame::{encode_frame, FrameParser};
+use crate::proto::decode::{Decoded, decode_payload};
+use crate::proto::frame::{FrameParser, encode_frame};
 use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
 use crate::transport::TransportEvent;
@@ -21,6 +21,8 @@ pub const CEL_HISTORY: usize = 64;
 #[derive(Debug, Clone)]
 pub struct Channel {
     pub name: &'static str,
+    /// Human-readable unit (display metadata; formatters compute units inline).
+    #[allow(dead_code)]
     pub unit: &'static str,
     pub raw: u16,
     pub value: f32,
@@ -73,7 +75,11 @@ impl Telemetry {
         put(GaugeCode::Injector, "Injector", "ms");
         put(GaugeCode::Ignition, "Ignition", "°");
         put(GaugeCode::Iac, "IAC", "%");
-        put(GaugeCode::Vaf, "Air", gauges::metering_unit(cfg.vehicle.metering));
+        put(
+            GaugeCode::Vaf,
+            "Air",
+            gauges::metering_unit(cfg.vehicle.metering),
+        );
         put(GaugeCode::Coolant, "Coolant", "°C");
         put(GaugeCode::Tps, "Throttle", "%");
         put(GaugeCode::Speed, "Speed", "km/h");
@@ -162,7 +168,11 @@ impl Trip {
     fn recompute(&mut self) {
         let (km, l) = (self.distance_km, self.fuel_l);
         self.km_per_l = if l > 1e-9 { (km / l) as f32 } else { 0.0 };
-        self.l_per_100km = if km > 1e-6 { (l / km * 100.0) as f32 } else { 0.0 };
+        self.l_per_100km = if km > 1e-6 {
+            (l / km * 100.0) as f32
+        } else {
+            0.0
+        };
         self.mpg_uk = if l > 1e-9 {
             (km * 0.621_371_2 * 4.546_092 / l) as f32
         } else {
@@ -351,9 +361,6 @@ impl App {
                 self.conn = ConnState::Disconnected;
                 self.status = format!("disconnected: {reason}");
             }
-            TransportEvent::Error(e) => {
-                self.status = format!("transport error: {e}");
-            }
         }
     }
 
@@ -456,11 +463,9 @@ impl App {
     fn apply_field(&mut self, code: GaugeCode, raw: u16) {
         let (val, unit) = match code {
             GaugeCode::Battery => (gauges::battery_v(raw as f32), "V"),
-            GaugeCode::Ts
-            | GaugeCode::Vf2
-            | GaugeCode::Ab
-            | GaugeCode::Vf1
-            | GaugeCode::Tc => (gauges::analog_volts(raw), "V"),
+            GaugeCode::Ts | GaugeCode::Vf2 | GaugeCode::Ab | GaugeCode::Vf1 | GaugeCode::Tc => {
+                (gauges::analog_volts(raw), "V")
+            }
             GaugeCode::Tt => (gauges::tt_value(raw), ""),
             _ => (raw as f32, ""),
         };
@@ -482,20 +487,21 @@ impl App {
     /// Active warnings, per config thresholds (PROTOCOL §8).
     pub fn warnings(&self) -> Vec<String> {
         let mut w = Vec::new();
-        if let Some(c) = self.channel_value(GaugeCode::Coolant) {
-            if c >= self.cfg.warnings.coolant_high_c {
-                w.push(format!("COOLANT {c:.0}°C"));
-            }
+        if let Some(c) = self.channel_value(GaugeCode::Coolant)
+            && c >= self.cfg.warnings.coolant_high_c
+        {
+            w.push(format!("COOLANT {c:.0}°C"));
         }
-        if let Some(r) = self.channel_value(GaugeCode::Rpm) {
-            if r >= self.cfg.warnings.rpm_high as f32 {
-                w.push(format!("RPM {r:.0}"));
-            }
+        if let Some(r) = self.channel_value(GaugeCode::Rpm)
+            && r >= self.cfg.warnings.rpm_high as f32
+        {
+            w.push(format!("RPM {r:.0}"));
         }
-        if let Some(b) = self.channel_value(GaugeCode::Battery) {
-            if b > 1.0 && b <= self.cfg.warnings.battery_low_v {
-                w.push(format!("BATTERY {b:.1}V"));
-            }
+        if let Some(b) = self.channel_value(GaugeCode::Battery)
+            && b > 1.0
+            && b <= self.cfg.warnings.battery_low_v
+        {
+            w.push(format!("BATTERY {b:.1}V"));
         }
         if self.telemetry.device_temp_c >= self.cfg.warnings.device_temp_high_c
             && self.telemetry.device_temp_c > 0.0
@@ -560,7 +566,11 @@ mod tests {
             app.feed(&mock.tick(0.1));
         }
         assert!(app.trip.fuel_l > 0.0, "fuel {}", app.trip.fuel_l);
-        assert!(app.trip.distance_km > 0.0, "distance {}", app.trip.distance_km);
+        assert!(
+            app.trip.distance_km > 0.0,
+            "distance {}",
+            app.trip.distance_km
+        );
         // sensible economy: between 3 and 60 L/100km for the sim
         assert!(
             app.trip.l_per_100km > 1.0 && app.trip.l_per_100km < 60.0,

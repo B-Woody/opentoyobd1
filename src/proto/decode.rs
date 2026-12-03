@@ -17,7 +17,10 @@ pub enum Decoded {
         warning: u8,
     },
     /// CEL fault code (opcodes 6/7). `stored` = came from long-term memory.
-    Cel { stored: bool, code: u8 },
+    Cel {
+        stored: bool,
+        code: u8,
+    },
     /// Config reply (opcode 4) — raw config bytes (see PROTOCOL §2.4).
     Config(Vec<u8>),
     /// Device temperature (opcode 14).
@@ -27,7 +30,10 @@ pub enum Decoded {
     /// Fan data (opcode 33).
     FanData(Vec<u8>),
     /// Simple ack for opcodes 8-11, 13, 32, 34, 35 — carries one value byte.
-    Ack { opcode: u8, value: u8 },
+    Ack {
+        opcode: u8,
+        value: u8,
+    },
     /// PING acknowledgement (opcode 12).
     PingAck,
     /// EMPTY ('S', opcode 83) — only async fields, nothing new.
@@ -138,7 +144,10 @@ pub fn decode_payload(payload: &[u8]) -> Decoded {
                     warning,
                 }
             } else if matches!(op, 8..=11 | 13 | 32 | 34 | 35) {
-                Decoded::Ack { opcode: op, value: val(1) }
+                Decoded::Ack {
+                    opcode: op,
+                    value: val(1),
+                }
             } else {
                 Decoded::Unknown(op)
             }
@@ -159,11 +168,24 @@ mod tests {
         payload.extend_from_slice(&fields);
         let dec = decode_payload(&payload);
         match dec {
-            Decoded::Gauge { code, raw, fields, warning } => {
+            Decoded::Gauge {
+                code,
+                raw,
+                fields,
+                warning,
+            } => {
                 assert_eq!(code, GaugeCode::Rpm);
                 assert_eq!(raw, 100);
-                assert!(fields.iter().any(|(c, v)| *c == GaugeCode::Battery && *v == 668));
-                assert!(fields.iter().any(|(c, v)| *c == GaugeCode::Vf1 && *v == 512));
+                assert!(
+                    fields
+                        .iter()
+                        .any(|(c, v)| *c == GaugeCode::Battery && *v == 668)
+                );
+                assert!(
+                    fields
+                        .iter()
+                        .any(|(c, v)| *c == GaugeCode::Vf1 && *v == 512)
+                );
                 assert_eq!(warning, 0);
             }
             other => panic!("unexpected: {other:?}"),
@@ -174,19 +196,37 @@ mod tests {
     fn decode_cel_variants() {
         assert_eq!(
             decode_payload(&[6, 31]),
-            Decoded::Cel { stored: false, code: 31 }
+            Decoded::Cel {
+                stored: false,
+                code: 31
+            }
         );
         assert_eq!(
             decode_payload(&[7, 131]),
-            Decoded::Cel { stored: true, code: 131 }
+            Decoded::Cel {
+                stored: true,
+                code: 131
+            }
         );
     }
 
     #[test]
     fn decode_ack_and_ping() {
-        assert_eq!(decode_payload(&[8, 1]), Decoded::Ack { opcode: 8, value: 1 });
+        assert_eq!(
+            decode_payload(&[8, 1]),
+            Decoded::Ack {
+                opcode: 8,
+                value: 1
+            }
+        );
         assert_eq!(decode_payload(&[12]), Decoded::PingAck);
-        assert_eq!(decode_payload(&[13, 5]), Decoded::Ack { opcode: 13, value: 5 });
+        assert_eq!(
+            decode_payload(&[13, 5]),
+            Decoded::Ack {
+                opcode: 13,
+                value: 5
+            }
+        );
     }
 
     #[test]

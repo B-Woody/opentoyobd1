@@ -77,26 +77,23 @@ impl MockAdapter {
         self.speed_kmh += (spd_target - self.speed_kmh) * (dt * 0.35).min(1.0);
         self.odo_km += self.speed_kmh as f64 * dt as f64 / 3600.0;
 
-        self.coolant_c +=
-            (88.0 - self.coolant_c) * (dt / 90.0) + (self.rpm / 6000.0) * dt * 0.02;
+        self.coolant_c += (88.0 - self.coolant_c) * (dt / 90.0) + (self.rpm / 6000.0) * dt * 0.02;
 
-        self.inj_ms =
-            (1.1 + self.rpm / 1000.0 * 0.55 + self.throttle_pct * 0.055 + r * 0.08)
-                .clamp(0.6, 25.0);
+        self.inj_ms = (1.1 + self.rpm / 1000.0 * 0.55 + self.throttle_pct * 0.055 + r * 0.08)
+            .clamp(0.6, 25.0);
         self.ign_deg = (12.0 + self.rpm / 1200.0 - self.throttle_pct * 0.09).clamp(-10.0, 45.0);
         self.iac_pct = (34.0 - self.throttle_pct * 0.15).clamp(4.0, 80.0);
         self.vaf_v = (0.7 + self.rpm / 6500.0 * 2.8).min(4.9);
         self.o2_phase += dt * 2.5;
 
         // Fuel integration — same formula as PROTOCOL §6 (155 cc/min, 4 cyl, 1 event).
-        let fuel_cc =
-            self.inj_ms * (155.0 / 60000.0) * 4.0 * 1.0 * 0.5 * (self.rpm / 60.0) * dt;
+        let fuel_cc = self.inj_ms * (155.0 / 60000.0) * 4.0 * 1.0 * 0.5 * (self.rpm / 60.0) * dt;
         self.fuel_l += fuel_cc as f64 / 1000.0;
 
         // --- emit frames ---------------------------------------------------
         let mut out = Vec::new();
 
-        if self.ticks % 8 == 0 {
+        if self.ticks.is_multiple_of(8) {
             // periodically the RPM frame carries the full async block
             // (battery/VF1/trip channels) per PROTOCOL §2.6
             let mut p = vec![69u8, Self::rpm_raw(self.rpm)];
@@ -115,7 +112,10 @@ impl MockAdapter {
             68,
             (self.iac_pct * 2.55).clamp(0.0, 255.0) as u8,
         ]));
-        out.extend_from_slice(&encode_frame(&[74, Self::o2_raw(10.0 * (self.o2_phase).sin())]));
+        out.extend_from_slice(&encode_frame(&[
+            74,
+            Self::o2_raw(10.0 * (self.o2_phase).sin()),
+        ]));
         out.extend_from_slice(&encode_frame(&[
             75,
             Self::o2_raw(10.0 * (self.o2_phase + 0.4).sin()),
@@ -182,7 +182,9 @@ impl MockAdapter {
     }
 
     fn tps_raw(pct: f32) -> u8 {
-        interp_inv(&tables::TPS_CURVE, pct).round().clamp(0.0, 255.0) as u8
+        interp_inv(&tables::TPS_CURVE, pct)
+            .round()
+            .clamp(0.0, 255.0) as u8
     }
 
     fn vaf_raw(v: f32) -> u8 {
@@ -279,7 +281,11 @@ mod tests {
         for _ in 0..3000 {
             let _ = m.tick(0.05); // 150 s
         }
-        assert!(m.coolant_c > c0 + 20.0, "coolant should warm: {c0} -> {}", m.coolant_c);
+        assert!(
+            m.coolant_c > c0 + 20.0,
+            "coolant should warm: {c0} -> {}",
+            m.coolant_c
+        );
         assert!(m.coolant_c < 100.0);
         assert!(m.rpm > 600.0 && m.rpm < 7000.0, "rpm sane: {}", m.rpm);
         assert!(m.odo_km > 0.0, "odometer should advance");

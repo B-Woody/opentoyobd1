@@ -2,12 +2,12 @@
 
 use crate::app::App;
 use crate::proto::opcodes::GaugeCode;
-use crate::ui::{bar_ratio, cell_style, fmt_value, value_bounds, UiState};
+use crate::ui::{UiState, bar_ratio, cell_style, fmt_value, value_bounds};
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Gauge, Paragraph, Sparkline, Wrap};
-use ratatui::Frame;
 
 /// The dashboard cells, in focus order (↑/↓/←/→ or hjkl to move, Enter = inspect).
 pub const CELLS: &[GaugeCode] = &[
@@ -70,9 +70,13 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     }
 
     // --- sparklines ---------------------------------------------------------
-    let spark_cols =
-        Layout::horizontal(SPARKS.iter().map(|_| Constraint::Ratio(1, 4)).collect::<Vec<_>>())
-            .split(rows[2]);
+    let spark_cols = Layout::horizontal(
+        SPARKS
+            .iter()
+            .map(|_| Constraint::Ratio(1, 4))
+            .collect::<Vec<_>>(),
+    )
+    .split(rows[2]);
     for (i, code) in SPARKS.iter().enumerate() {
         draw_spark(f, spark_cols[i], app, *code);
     }
@@ -93,7 +97,17 @@ fn draw_cell(f: &mut Frame, area: Rect, app: &App, ui: &UiState, code: GaugeCode
     );
     let ratio = ch.map(|c| bar_ratio(code, c.value)).unwrap_or(0.0);
     let label = ch
-        .map(|c| fmt_value(code, &app.cfg, c.value))
+        .map(|c| {
+            if code == GaugeCode::Injector && app.cfg.vehicle.injector_duty_display {
+                let rpm = app.channel_value(GaugeCode::Rpm).unwrap_or(0.0);
+                format!(
+                    "{:.1}% duty",
+                    crate::proto::gauges::inj_duty_percent(c.raw as u8, rpm)
+                )
+            } else {
+                fmt_value(code, &app.cfg, c.value)
+            }
+        })
         .unwrap_or_else(|| "—".into());
     let stale = ch.map(|c| !c.fresh(app.t, 3.0)).unwrap_or(true);
 

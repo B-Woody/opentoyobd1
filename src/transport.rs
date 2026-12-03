@@ -14,7 +14,6 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use crate::config::Connection;
 use crate::mock::MockAdapter;
 use crate::proto::frame::encode_frame;
 
@@ -27,8 +26,6 @@ pub enum TransportEvent {
     Bytes(Vec<u8>),
     /// Link went down (reason).
     Disconnected(String),
-    /// Non-fatal error (reason).
-    Error(String),
 }
 
 /// A byte transport to an adapter.
@@ -39,21 +36,6 @@ pub trait Transport: Send {
     fn send(&mut self, bytes: &[u8]) -> io::Result<()>;
     /// Human-readable name (e.g. MAC or "MOCK").
     fn name(&self) -> String;
-}
-
-/// Build the configured transport (`mock = --mock` flag).
-pub fn create(cfg: &Connection, mock: bool, mock_seed: u64) -> io::Result<Box<dyn Transport>> {
-    if mock {
-        Ok(Box::new(MockTransport::new(mock_seed)))
-    } else {
-        let mac = cfg.device_mac.clone().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "no bluetooth device configured (set connection.device_mac or run the scanner)",
-            )
-        })?;
-        Ok(Box::new(RfcommTransport::connect(&mac, cfg.rfcomm_channel)?))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -77,6 +59,7 @@ impl MockTransport {
     }
 
     /// Faster tick rate for tests.
+    #[cfg(test)]
     pub fn with_interval(seed: u64, interval: Duration) -> Self {
         Self {
             seed,
@@ -100,10 +83,10 @@ impl Transport for MockTransport {
             loop {
                 // answer any commands the app sent us
                 while let Ok(cmd) = cmd_rx.try_recv() {
-                    if let Some(reply) = mock_reply(&cmd) {
-                        if tx.send(TransportEvent::Bytes(reply)).is_err() {
-                            return;
-                        }
+                    if let Some(reply) = mock_reply(&cmd)
+                        && tx.send(TransportEvent::Bytes(reply)).is_err()
+                    {
+                        return;
                     }
                 }
                 let dt = interval.as_secs_f32();

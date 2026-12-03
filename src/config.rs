@@ -41,10 +41,13 @@ impl Config {
         toml::from_str(&text).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 
+    /// Persist to the default config path (settings-UI API; exercised by tests).
+    #[allow(dead_code)]
     pub fn save(&self) -> std::io::Result<()> {
         self.save_to(&Self::path())
     }
 
+    #[allow(dead_code)]
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;

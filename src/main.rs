@@ -17,7 +17,7 @@ use config::Config;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use app::App;
+use app::{App, ConnState};
 use transport::{MockTransport, RfcommTransport, Transport, TransportEvent};
 
 #[derive(Parser)]
@@ -98,15 +98,20 @@ fn start_mock(
     seed: u64,
 ) {
     let mut t = MockTransport::new(seed);
+    let name = t.name();
+    app.conn = ConnState::Connecting;
     match t.start() {
         Ok(rx) => {
             *events = Some(rx);
             *transport = Some(Box::new(t));
             app.mock = true;
-            app.device_name = "MOCK-ADAPTER".into();
+            app.device_name = name;
             app.status = "mock adapter started — buckle up".into();
         }
-        Err(e) => app.status = format!("mock start failed: {e}"),
+        Err(e) => {
+            app.conn = ConnState::Disconnected;
+            app.status = format!("mock start failed: {e}");
+        }
     }
 }
 
@@ -117,18 +122,28 @@ fn start_real(
     mac: &str,
 ) {
     let ch = app.cfg.connection.rfcomm_channel;
+    app.conn = ConnState::Connecting;
     match RfcommTransport::connect(mac, ch) {
-        Ok(mut t) => match t.start() {
-            Ok(rx) => {
-                *events = Some(rx);
-                *transport = Some(Box::new(t));
-                app.mock = false;
-                app.device_name = mac.to_string();
-                app.status = format!("connecting to {mac}…");
+        Ok(mut t) => {
+            let name = t.name();
+            match t.start() {
+                Ok(rx) => {
+                    *events = Some(rx);
+                    *transport = Some(Box::new(t));
+                    app.mock = false;
+                    app.device_name = name;
+                    app.status = format!("connecting to {mac}…");
+                }
+                Err(e) => {
+                    app.conn = ConnState::Disconnected;
+                    app.status = format!("start {mac}: {e}");
+                }
             }
-            Err(e) => app.status = format!("start {mac}: {e}"),
-        },
-        Err(e) => app.status = format!("connect {mac}: {e}"),
+        }
+        Err(e) => {
+            app.conn = ConnState::Disconnected;
+            app.status = format!("connect {mac}: {e}");
+        }
     }
 }
 
@@ -143,6 +158,10 @@ fn run(
 ) -> anyhow::Result<()> {
     let mut last = Instant::now();
     let mut overheat_latch = false;
+    let mut reconnect_attempts: u8 = 0;
+    let mut last_reconnect = Instant::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
 
     loop {
         // 1. transport events → app
@@ -150,6 +169,27 @@ fn run(
             while let Ok(ev) = rx.try_recv() {
                 app.on_transport(ev);
             }
+        }
+
+        // 1b. auto-reconnect for real transports
+        if app.conn == ConnState::Connected {
+            reconnect_attempts = 0;
+        } else if !app.mock
+            && app.cfg.connection.auto_reconnect
+            && app.conn == ConnState::Disconnected
+            && !app.device_name.is_empty()
+            && reconnect_attempts < app.cfg.connection.reconnect_attempts
+            && last_reconnect.elapsed() > Duration::from_secs(3)
+        {
+            reconnect_attempts += 1;
+            last_reconnect = Instant::now();
+            app.conn = ConnState::Reconnecting(reconnect_attempts);
+            app.status = format!(
+                "reconnecting… ({}/{})",
+                reconnect_attempts, app.cfg.connection.reconnect_attempts
+            );
+            let mac = app.device_name.clone();
+            start_real(app, transport, events, &mac);
         }
 
         // 2. tick
@@ -160,10 +200,10 @@ fn run(
         ui.flash = ui.flash.wrapping_add(1);
 
         // 3. keep-alive ping
-        if let Some(ping) = app.take_ping() {
-            if let Some(t) = transport.as_mut() {
-                let _ = t.send(&ping);
-            }
+        if let Some(ping) = app.take_ping()
+            && let Some(t) = transport.as_mut()
+        {
+            let _ = t.send(&ping);
         }
 
         // 4. terminal bell on overheat crossing (plus visual flash in header)
@@ -187,71 +227,73 @@ fn run(
         terminal.draw(|f| ui::draw(f, app, ui))?;
 
         // 6. input
-        if crossterm::event::poll(Duration::from_millis(100))? {
-            if let crossterm::event::Event::Key(k) = crossterm::event::read()? {
-                if matches!(
-                    k.kind,
-                    crossterm::event::KeyEventKind::Press
-                        | crossterm::event::KeyEventKind::Repeat
-                ) {
-                    match ui::handle_key(ui, k) {
-                        ui::Action::Quit => break,
-                        ui::Action::ToggleRecording => {
-                            if app.logger.is_some() {
-                                match app.stop_logging() {
-                                    Ok(_) => app.status = "recording stopped".into(),
-                                    Err(e) => app.status = format!("log: {e}"),
-                                }
-                            } else {
-                                match app.start_logging() {
-                                    Ok(_) => {
-                                        app.status = format!(
-                                            "recording → {}",
-                                            app.cfg.logging.directory.display()
-                                        )
-                                    }
-                                    Err(e) => app.status = format!("log: {e}"),
-                                }
+        if crossterm::event::poll(Duration::from_millis(100))?
+            && let crossterm::event::Event::Key(k) = crossterm::event::read()?
+            && matches!(
+                k.kind,
+                crossterm::event::KeyEventKind::Press | crossterm::event::KeyEventKind::Repeat
+            )
+        {
+            match ui::handle_key(ui, k) {
+                ui::Action::Quit => break,
+                ui::Action::ToggleRecording => {
+                    if app.logger.is_some() {
+                        match app.stop_logging() {
+                            Ok(_) => app.status = "recording stopped".into(),
+                            Err(e) => app.status = format!("log: {e}"),
+                        }
+                    } else {
+                        match app.start_logging() {
+                            Ok(_) => {
+                                let path = app
+                                    .logger
+                                    .as_ref()
+                                    .map(|l| l.path.display().to_string())
+                                    .unwrap_or_else(|| {
+                                        app.cfg.logging.directory.display().to_string()
+                                    });
+                                app.status = format!("recording → {path}");
                             }
+                            Err(e) => app.status = format!("log: {e}"),
                         }
-                        ui::Action::ResetTrip => {
-                            app.trip.reset(app.t);
-                            app.status = "trip reset".into();
-                        }
-                        ui::Action::ImportReport => {
-                            match ui::trip::latest_log(&app.cfg.logging.directory) {
-                                Some(p) => match ui::trip::fuel_report(&p, &app.cfg.vehicle) {
-                                    Ok(report) => {
-                                        app.status = format!("imported {}", p.display());
-                                        ui.import_report = Some(report);
-                                    }
-                                    Err(e) => app.status = format!("import failed: {e}"),
-                                },
-                                None => {
-                                    app.status =
-                                        "no OBD1_*.csv logs found in log folder".into()
-                                }
-                            }
-                        }
-                        ui::Action::Scan => {
-                            let devices = transport::scan_paired_devices();
-                            app.status = if devices.is_empty() {
-                                "no paired devices — use bluetoothctl first".into()
-                            } else {
-                                format!("{} paired device(s)", devices.len())
-                            };
-                            ui.scanner = Some(ui::ScannerState { devices, selected: 0 });
-                            ui.popup = Some(ui::Popup::Scanner);
-                        }
-                        ui::Action::StartMock => {
-                            start_mock(app, transport, events, seed);
-                        }
-                        ui::Action::Connect(mac) => {
-                            start_real(app, transport, events, &mac);
-                        }
-                        ui::Action::None => {}
                     }
                 }
+                ui::Action::ResetTrip => {
+                    app.trip.reset(app.t);
+                    app.status = "trip reset".into();
+                }
+                ui::Action::ImportReport => {
+                    match ui::trip::latest_log(&app.cfg.logging.directory) {
+                        Some(p) => match ui::trip::fuel_report(&p, &app.cfg.vehicle) {
+                            Ok(report) => {
+                                app.status = format!("imported {}", p.display());
+                                ui.import_report = Some(report);
+                            }
+                            Err(e) => app.status = format!("import failed: {e}"),
+                        },
+                        None => app.status = "no OBD1_*.csv logs found in log folder".into(),
+                    }
+                }
+                ui::Action::Scan => {
+                    let devices = transport::scan_paired_devices();
+                    app.status = if devices.is_empty() {
+                        "no paired devices — use bluetoothctl first".into()
+                    } else {
+                        format!("{} paired device(s)", devices.len())
+                    };
+                    ui.scanner = Some(ui::ScannerState {
+                        devices,
+                        selected: 0,
+                    });
+                    ui.popup = Some(ui::Popup::Scanner);
+                }
+                ui::Action::StartMock => {
+                    start_mock(app, transport, events, seed);
+                }
+                ui::Action::Connect(mac) => {
+                    start_real(app, transport, events, &mac);
+                }
+                ui::Action::None => {}
             }
         }
     }

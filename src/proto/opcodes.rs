@@ -3,32 +3,32 @@
 /// RX opcode — first payload byte of a native frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opcode {
-    UnknownCommand,   // 0
-    PwdRequest,       // 2
-    PwdConfirmation,  // 3
-    DevConfig,        // 4
-    NoCelAsync,       // 5
-    CelAsync,         // 6/7 — 7 carries a counter flag
-    Ack(u8),          // 8..=11 — value in frame[3]
-    PingAck,          // 12
-    StatsFrame,       // 13, 32, 34, 35 — ack carrying a value byte (legacy name)
-    GetTemp,          // 14
-    GetVcc,           // 15
-    FanData,          // 33
-    EcuData,          // 65
-    InjData,          // 66
-    IgnData,          // 67
-    IacData,          // 68
-    RpmData,          // 69
-    VafData,          // 70
-    EctData,          // 71
-    TpsData,          // 72
-    SpeedData,        // 73
-    Ox1Data,          // 74
-    Ox2Data,          // 75
-    Bs1Data,          // 76
-    Bs2Data,          // 77
-    Empty,            // 83 ('S') — nothing new
+    UnknownCommand,  // 0
+    PwdRequest,      // 2
+    PwdConfirmation, // 3
+    DevConfig,       // 4
+    NoCelAsync,      // 5
+    CelAsync,        // 6/7 — 7 carries a counter flag
+    Ack(u8),         // 8..=11 — value in frame[3]
+    PingAck,         // 12
+    StatsFrame,      // 13, 32, 34, 35 — ack carrying a value byte (legacy name)
+    GetTemp,         // 14
+    GetVcc,          // 15
+    FanData,         // 33
+    EcuData,         // 65
+    InjData,         // 66
+    IgnData,         // 67
+    IacData,         // 68
+    RpmData,         // 69
+    VafData,         // 70
+    EctData,         // 71
+    TpsData,         // 72
+    SpeedData,       // 73
+    Ox1Data,         // 74
+    Ox2Data,         // 75
+    Bs1Data,         // 76
+    Bs2Data,         // 77
+    Empty,           // 83 ('S') — nothing new
 }
 
 impl Opcode {
@@ -104,8 +104,12 @@ pub enum GaugeCode {
     Ecu = 113,
     // Async-block special channels (Z.d novel names)
     Battery = 201,
+    /// Fan-controller feature — protocol-complete; our decoders don't emit it.
+    #[allow(dead_code)]
     FanControl = 202,
+    #[allow(dead_code)]
     CelEvent = 203,
+    #[allow(dead_code)]
     CelCounter = 204,
     Ts = 205,
     Tt = 206,
@@ -113,15 +117,12 @@ pub enum GaugeCode {
     Ab = 208,
     Vf1 = 209,
     Tc = 210,
+    #[allow(dead_code)]
     GpsSpeed = 211,
+    #[allow(dead_code)]
     FuelConsumption = 212,
+    #[allow(dead_code)]
     Gear = 213,
-}
-
-impl GaugeCode {
-    pub fn code(self) -> u16 {
-        self as u16
-    }
 }
 
 #[cfg(test)]

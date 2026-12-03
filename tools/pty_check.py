@@ -4,15 +4,20 @@
 Runs the TUI under a pseudo-terminal for a few seconds, captures the render
 stream, and fails if the app panics or produces almost nothing.
 """
+import fcntl
 import os
 import pty
 import select
 import signal
+import struct
 import sys
+import termios
 import time
 
 cmd = sys.argv[1:] or ["./target/debug/toyobd1-tui", "--mock"]
 duration = float(os.environ.get("PTY_CHECK_SECS", "6"))
+cols = int(os.environ.get("PTY_CHECK_COLS", "120"))
+rows = int(os.environ.get("PTY_CHECK_ROWS", "40"))
 
 pid, fd = pty.fork()
 if pid == 0:  # child
@@ -22,6 +27,9 @@ if pid == 0:  # child
     except Exception as e:  # noqa: BLE001
         os.write(2, f"exec failed: {e}\n".encode())
         os._exit(127)
+
+# give the pty a sane window size (fresh ptys are 0x0 — nothing renders)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 buf = b""
 start = time.time()

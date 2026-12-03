@@ -45,10 +45,7 @@ impl CsvLogger {
     /// Create a new log under `dir`. Writes the human header + section marker.
     pub fn create(dir: &Path, meta: &LogMeta) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir)?;
-        let fname = format!(
-            "OBD1_{}.csv",
-            chrono::Local::now().format("%y-%m-%d-%H-%M")
-        );
+        let fname = format!("OBD1_{}.csv", chrono::Local::now().format("%y-%m-%d-%H-%M"));
         let path = dir.join(fname);
         let f = OpenOptions::new()
             .create(true)
@@ -76,9 +73,24 @@ impl CsvLogger {
         writeln!(
             self.w,
             "\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"---\",\"{}\",\"---\",\"{}\",\"{}\",\"{}\"",
-            r.obj_id, r.ecu, r.inj, r.ign, r.iac, r.rpm, r.vaf, r.ect, r.tps, r.spd,
-            r.ox1, r.ox2, r.bs1, r.bs2,
-            esc(ts), esc(desc), esc(&mac), epoch_s
+            r.obj_id,
+            r.ecu,
+            r.inj,
+            r.ign,
+            r.iac,
+            r.rpm,
+            r.vaf,
+            r.ect,
+            r.tps,
+            r.spd,
+            r.ox1,
+            r.ox2,
+            r.bs1,
+            r.bs2,
+            esc(ts),
+            esc(desc),
+            esc(&mac),
+            epoch_s
         )?;
         self.rows += 1;
         Ok(())

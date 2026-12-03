@@ -3,16 +3,16 @@
 use crate::app::App;
 use crate::config::{FuelMode, Vehicle};
 use crate::ui::UiState;
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
-use ratatui::Frame;
 use std::path::Path;
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
-    let cols = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(area);
+    let cols =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(area);
 
     // --- live trip numbers ---------------------------------------------------
     let t = &app.trip;
@@ -28,7 +28,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
 
     let (main_label, main_value, main_unit) = match units.fuel_mode {
         FuelMode::Mpg => (
-            if units.uk_gallon { "MPG (UK)" } else { "MPG (US)" },
+            if units.uk_gallon {
+                "MPG (UK)"
+            } else {
+                "MPG (US)"
+            },
             format!("{:.1}", if units.uk_gallon { t.mpg_uk } else { t.mpg_us }),
             "mpg",
         ),
@@ -42,17 +46,47 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         Style::new().fg(Color::Cyan).bold(),
     )));
     lines.push(big(main_label, main_value, main_unit, Color::Green));
-    lines.push(big("Instant", format!("{:.1}", t.instant_lph), "L/h", Color::Cyan));
-    lines.push(big("L/100km", format!("{:.1}", t.l_per_100km), "", Color::White));
-    lines.push(big("MPG (UK)", format!("{:.1}", t.mpg_uk), "", Color::White));
-    lines.push(big("MPG (US)", format!("{:.1}", t.mpg_us), "", Color::White));
+    lines.push(big(
+        "Instant",
+        format!("{:.1}", t.instant_lph),
+        "L/h",
+        Color::Cyan,
+    ));
+    lines.push(big(
+        "L/100km",
+        format!("{:.1}", t.l_per_100km),
+        "",
+        Color::White,
+    ));
+    lines.push(big(
+        "MPG (UK)",
+        format!("{:.1}", t.mpg_uk),
+        "",
+        Color::White,
+    ));
+    lines.push(big(
+        "MPG (US)",
+        format!("{:.1}", t.mpg_us),
+        "",
+        Color::White,
+    ));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         " — trip — ",
         Style::new().fg(Color::Cyan).bold(),
     )));
-    lines.push(big("Distance", format!("{:.2}", t.distance_km), "km", Color::White));
-    lines.push(big("Fuel used", format!("{:.3}", t.fuel_l), "L", Color::White));
+    lines.push(big(
+        "Distance",
+        format!("{:.2}", t.distance_km),
+        "km",
+        Color::White,
+    ));
+    lines.push(big(
+        "Fuel used",
+        format!("{:.3}", t.fuel_l),
+        "L",
+        Color::White,
+    ));
     let elapsed = app.t - t.start_t;
     lines.push(big(
         "Time",
@@ -70,12 +104,18 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     } else {
         0.0
     };
-    lines.push(big("Avg speed", format!("{avg_kmh:.0}"), "km/h", Color::White));
+    lines.push(big(
+        "Avg speed",
+        format!("{avg_kmh:.0}"),
+        "km/h",
+        Color::White,
+    ));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         format!(
             "  injector cal: {}cc/min × {} cyl × {} evt   (edit ~/.config/toyobd1-tui/config.toml)",
-            app.cfg.vehicle.injector_size_cc_min, app.cfg.vehicle.cylinders,
+            app.cfg.vehicle.injector_size_cc_min,
+            app.cfg.vehicle.cylinders,
             app.cfg.vehicle.injection_events
         ),
         Style::new().fg(Color::DarkGray),

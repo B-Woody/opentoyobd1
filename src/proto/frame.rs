@@ -75,44 +75,43 @@ impl FrameParser {
     /// * `Err(FrameError)` — stream was resynchronised (bytes were dropped),
     ///   or a full frame failed CRC; caller should log and continue.
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
-        loop {
-            if self.buf.len() < 2 {
-                return Ok(None);
-            }
-            let len = self.buf[0] as usize;
-            if self.buf[1] as usize != len {
-                // The app logs "the 2 bytes are not equal something messed up"
-                // and skips forward one byte ("PanicShifted alignement").
-                self.buf.remove(0);
-                return Err(FrameError::Desync);
-            }
-            if !(6..=MAX_FRAME).contains(&len) {
-                self.buf.remove(0);
-                return Err(FrameError::BadLen);
-            }
-            if self.buf.len() < len {
-                return Ok(None);
-            }
-
-            let frame: Vec<u8> = self.buf[..len].to_vec();
-            let expect = crc32(&frame[..len - 4]);
-            let got = u32::from_be_bytes([
-                frame[len - 4],
-                frame[len - 3],
-                frame[len - 2],
-                frame[len - 1],
-            ]);
-            self.buf.drain(..len);
-
-            if expect != got {
-                return Err(FrameError::BadCrc);
-            }
-            return Ok(Some(frame[2..len - 4].to_vec()));
+        if self.buf.len() < 2 {
+            return Ok(None);
         }
+        let len = self.buf[0] as usize;
+        if self.buf[1] as usize != len {
+            // The app logs "the 2 bytes are not equal something messed up"
+            // and skips forward one byte ("PanicShifted alignement").
+            self.buf.remove(0);
+            return Err(FrameError::Desync);
+        }
+        if !(6..=MAX_FRAME).contains(&len) {
+            self.buf.remove(0);
+            return Err(FrameError::BadLen);
+        }
+        if self.buf.len() < len {
+            return Ok(None);
+        }
+
+        let frame: Vec<u8> = self.buf[..len].to_vec();
+        let expect = crc32(&frame[..len - 4]);
+        let got = u32::from_be_bytes([
+            frame[len - 4],
+            frame[len - 3],
+            frame[len - 2],
+            frame[len - 1],
+        ]);
+        self.buf.drain(..len);
+
+        if expect != got {
+            return Err(FrameError::BadCrc);
+        }
+        Ok(Some(frame[2..len - 4].to_vec()))
     }
 
     /// Discard `n` bytes from the pending buffer (the app does `skip(3)` when
-    /// frames arrive too late / out of sync).
+    /// frames arrive too late / out of sync; kept for protocol parity).
+    #[allow(dead_code)]
     pub fn skip(&mut self, n: usize) {
         let n = n.min(self.buf.len());
         self.buf.drain(..n);
@@ -144,15 +143,21 @@ mod tests {
         // Reference vectors from tools/analysis/01-frame-codec.md §1.4 (zlib-verified).
         assert_eq!(
             encode_frame(b"GETCFG"),
-            [0x0C, 0x0C, 0x47, 0x45, 0x54, 0x43, 0x46, 0x47, 0x0F, 0x4B, 0xDA, 0x63]
+            [
+                0x0C, 0x0C, 0x47, 0x45, 0x54, 0x43, 0x46, 0x47, 0x0F, 0x4B, 0xDA, 0x63
+            ]
         );
         assert_eq!(
             encode_frame(b"GETTMP"),
-            [0x0C, 0x0C, 0x47, 0x45, 0x54, 0x54, 0x4D, 0x50, 0x76, 0x05, 0x33, 0x9A]
+            [
+                0x0C, 0x0C, 0x47, 0x45, 0x54, 0x54, 0x4D, 0x50, 0x76, 0x05, 0x33, 0x9A
+            ]
         );
         assert_eq!(
             encode_frame(b"GETVCC"),
-            [0x0C, 0x0C, 0x47, 0x45, 0x54, 0x56, 0x43, 0x43, 0x6F, 0xBC, 0x8B, 0xA4]
+            [
+                0x0C, 0x0C, 0x47, 0x45, 0x54, 0x56, 0x43, 0x43, 0x6F, 0xBC, 0x8B, 0xA4
+            ]
         );
         assert_eq!(
             encode_frame(b"RPWR"),

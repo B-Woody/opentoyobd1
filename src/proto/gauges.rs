@@ -69,11 +69,7 @@ pub fn iac_percent(raw: u8) -> f32 {
 /// RPM (gauge 104, `Z.q`): raw × 25, with 75 → 0 "engine stopped" sentinel.
 pub fn rpm(raw: u8) -> f32 {
     let v = raw as f32 * 25.0;
-    if v == 75.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 75.0 { 0.0 } else { v }
 }
 
 /// VAF/MAF/MAP metering preset (`Y.t.f708y`, chosen per engine spec).
@@ -175,7 +171,8 @@ pub fn speed_kmh(raw: u8, cal: f32) -> f32 {
     raw as f32 * cal
 }
 
-/// Vehicle speed mph.
+/// Vehicle speed mph (parity with the app's gauge API; exercised by tests).
+#[allow(dead_code)]
 pub fn speed_mph(raw: u8, cal: f32) -> f32 {
     raw as f32 * 0.6213712 * cal
 }
