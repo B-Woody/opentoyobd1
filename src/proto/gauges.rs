@@ -7,6 +7,7 @@
 //! 13-byte stream (type-1 devices).
 
 use crate::proto::tables;
+use serde::{Deserialize, Serialize};
 
 /// Piecewise-linear interpolation with clamping at both ends — port of `Z.d.t`
 /// / `X.C0078p.c()` (curve points must be x-ascending).
@@ -76,7 +77,8 @@ pub fn rpm(raw: u8) -> f32 {
 }
 
 /// VAF/MAF/MAP metering preset (`Y.t.f708y`, chosen per engine spec).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Metering {
     /// 0: "VAF (flapping AFM) 0-5v" → volts
     Vaf5v,
@@ -271,9 +273,35 @@ pub fn tt_value(raw: u16) -> f32 {
     raw as f32 * 0.23255815
 }
 
+/// Inverse piecewise-linear interpolation (y → x), for building raw frames /
+/// back-conversions — port of `Z.d.n()` (`Z/d.java:165-190`). Curve points
+/// must be x-ascending; handles descending y segments.
+pub fn interp_inv(curve: &[(f32, f32)], y: f32) -> f32 {
+    for w in curve.windows(2) {
+        let (x0, y0) = w[0];
+        let (x1, y1) = w[1];
+        let (lo, hi) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
+        if y >= lo && y <= hi {
+            if (y1 - y0).abs() < f32::EPSILON {
+                return x1;
+            }
+            return x0 + (y - y0) * (x1 - x0) / (y1 - y0);
+        }
+    }
+    curve[curve.len() - 1].0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interp_inv_tps() {
+        // 50% on the TPS curve sits between (77,40) and (104,55): x = 77 + 10*27/15 = 95.
+        assert!((interp_inv(&tables::TPS_CURVE, 50.0) - 95.0).abs() < 0.01);
+        // O2 curve is y-descending: +10% -> raw 64.
+        assert!((interp_inv(&tables::O2_CURVE, 10.0) - 64.0).abs() < 0.01);
+    }
 
     #[test]
     fn interp_basics() {

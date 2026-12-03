@@ -1,3 +1,5 @@
+mod config;
+mod mock;
 mod proto;
 
 fn main() {
