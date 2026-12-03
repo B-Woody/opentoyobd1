@@ -534,9 +534,9 @@ impl App {
                 warning,
             } => {
                 self.apply_single(t, code, raw);
-                self.apply_async(fields, warning);
+                self.apply_async(t, fields, warning);
             }
-            Decoded::Empty { fields, warning } => self.apply_async(fields, warning),
+            Decoded::Empty { fields, warning } => self.apply_async(t, fields, warning),
             Decoded::Cel { early, code } => {
                 if code > 1 {
                     self.no_cel_events = false;
@@ -635,9 +635,9 @@ impl App {
         self.flow_lph_at(self.t)
     }
 
-    fn apply_async(&mut self, fields: Vec<(GaugeCode, u16)>, warning: u8) {
+    fn apply_async(&mut self, t: f64, fields: Vec<(GaugeCode, u16)>, warning: u8) {
         for (code, raw) in fields {
-            self.apply_field(code, raw);
+            self.apply_field(t, code, raw);
         }
         match warning {
             1 => self.status = "device warning: activated".into(),
@@ -646,7 +646,7 @@ impl App {
         }
     }
 
-    fn apply_field(&mut self, code: GaugeCode, raw: u16) {
+    fn apply_field(&mut self, t: f64, code: GaugeCode, raw: u16) {
         let (val, unit) = match code {
             GaugeCode::Battery => (gauges::battery_v(raw as f32), "V"),
             GaugeCode::Ts | GaugeCode::Vf2 | GaugeCode::Ab | GaugeCode::Vf1 | GaugeCode::Tc => {
@@ -659,7 +659,7 @@ impl App {
             .channels
             .entry(code)
             .or_insert_with(|| Channel::new(leak_name(code), unit))
-            .set(raw, val, self.t);
+            .set(raw, val, t);
     }
 
     /// Live value only. Historical graphs can still read the channel history.
