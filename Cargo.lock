@@ -1868,6 +1868,7 @@ dependencies = [
  "crossterm",
  "csv",
  "dirs",
+ "libc",
  "rand 0.10.4",
  "ratatui",
  "serde",

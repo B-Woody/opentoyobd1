@@ -1,6 +1,7 @@
 mod config;
 mod mock;
 mod proto;
+mod transport;
 
 fn main() {
     // Placeholder — the TUI entry point lands with Phase 2/3.

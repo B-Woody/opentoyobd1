@@ -147,7 +147,7 @@ RPWR   : 0A 0A 52 50 57 52 27 CE 88 B6
 | 6 / 7 | CEL async (§2.7) | msgs 10064 / 10007 |
 | 8-11 | acks (value = frame[3]) | msgs 10008-10011 |
 | 12 | PING ACK | — |
-| 13, 32, 34, 35 | multi-field stats frames (§2.6) | msgs `id+10000` |
+| 13, 32, 34, 35 | simple acks (value = frame[3]) | msgs 10013/10032/10034/10035 |
 | 14 | device temp = frame[6] | msg 10014 |
 | 15 | supply = u32 BE frame[3..6] | msg 10015 |
 | 33 | fan data array | msg 10033 |
@@ -157,7 +157,10 @@ RPWR   : 0A 0A 52 50 57 52 27 CE 88 B6
 
 ASCII coincidence: 65-77 = `'A'..'M'` (per-channel frames).
 
-### 2.6 Async block appended to every data frame (`m()`, `X/C0073k.java:446-570`)
+### 2.6 Async block — rides on channel frames 65-77 and 83 (`m()`, `X/C0073k.java:446-570`)
+
+*(DEX-verified: opcodes 13/32/34/35 are plain acks; the extra words below are parsed for
+opcodes 65-77 and 83 — i.e. every single-value frame carries a full snapshot.)*
 u16 **big-endian**, `0xFFFF` = absent:
 
 | frame offset | gauge code | class | channel |

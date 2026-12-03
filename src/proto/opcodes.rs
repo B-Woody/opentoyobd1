@@ -11,7 +11,7 @@ pub enum Opcode {
     CelAsync,         // 6/7 — 7 carries a counter flag
     Ack(u8),          // 8..=11 — value in frame[3]
     PingAck,          // 12
-    StatsFrame,       // 13, 32, 34, 35 — multi-field
+    StatsFrame,       // 13, 32, 34, 35 — ack carrying a value byte (legacy name)
     GetTemp,          // 14
     GetVcc,           // 15
     FanData,          // 33
@@ -102,7 +102,7 @@ pub enum GaugeCode {
     Bs1 = 111,
     Bs2 = 112,
     Ecu = 113,
-    // Stats frames (opcodes 13/32/34/35) + special channels (Z.d novel names)
+    // Async-block special channels (Z.d novel names)
     Battery = 201,
     FanControl = 202,
     CelEvent = 203,

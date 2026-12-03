@@ -1,0 +1,435 @@
+//! Transport layer — bytes in/out over RFCOMM (real adapter) or the built-in
+//! simulator (`--mock`), plus paired-device scanning via `bluetoothctl`.
+//!
+//! Both transports produce a stream of [`TransportEvent`]s on a channel and
+//! accept raw bytes to send. Framing/CRC is handled above this layer
+//! (`proto::frame`); transports just move bytes.
+//!
+//! Linux-specific: the real transport is a raw `AF_BLUETOOTH`/`BTPROTO_RFCOMM`
+//! socket (`btproto` = 3). SPP devices usually expose channel 1, but this is
+//! configurable (`connection.rfcomm_channel`) for adapters that differ.
+
+use std::io;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use crate::config::Connection;
+use crate::mock::MockAdapter;
+use crate::proto::frame::encode_frame;
+
+/// Events emitted by a transport.
+#[derive(Debug, Clone)]
+pub enum TransportEvent {
+    /// Link is up (device name/address).
+    Connected(String),
+    /// Raw bytes received.
+    Bytes(Vec<u8>),
+    /// Link went down (reason).
+    Disconnected(String),
+    /// Non-fatal error (reason).
+    Error(String),
+}
+
+/// A byte transport to an adapter.
+pub trait Transport: Send {
+    /// Start the transport; events flow through the returned receiver.
+    fn start(&mut self) -> io::Result<Receiver<TransportEvent>>;
+    /// Send raw bytes to the adapter (framing done by the caller).
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// Human-readable name (e.g. MAC or "MOCK").
+    fn name(&self) -> String;
+}
+
+/// Build the configured transport (`mock = --mock` flag).
+pub fn create(cfg: &Connection, mock: bool, mock_seed: u64) -> io::Result<Box<dyn Transport>> {
+    if mock {
+        Ok(Box::new(MockTransport::new(mock_seed)))
+    } else {
+        let mac = cfg.device_mac.clone().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "no bluetooth device configured (set connection.device_mac or run the scanner)",
+            )
+        })?;
+        Ok(Box::new(RfcommTransport::connect(&mac, cfg.rfcomm_channel)?))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mock transport
+// ---------------------------------------------------------------------------
+
+/// Runs the [`MockAdapter`] simulator on a background thread.
+pub struct MockTransport {
+    seed: u64,
+    interval: Duration,
+    cmd_tx: Option<Sender<Vec<u8>>>,
+}
+
+impl MockTransport {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            interval: Duration::from_millis(100),
+            cmd_tx: None,
+        }
+    }
+
+    /// Faster tick rate for tests.
+    pub fn with_interval(seed: u64, interval: Duration) -> Self {
+        Self {
+            seed,
+            interval,
+            cmd_tx: None,
+        }
+    }
+}
+
+impl Transport for MockTransport {
+    fn start(&mut self) -> io::Result<Receiver<TransportEvent>> {
+        let (tx, rx) = channel();
+        let (cmd_tx, cmd_rx) = channel::<Vec<u8>>();
+        self.cmd_tx = Some(cmd_tx);
+        let seed = self.seed;
+        let interval = self.interval;
+
+        thread::spawn(move || {
+            let mut mock = MockAdapter::new(seed);
+            let _ = tx.send(TransportEvent::Connected("MOCK-ADAPTER".into()));
+            loop {
+                // answer any commands the app sent us
+                while let Ok(cmd) = cmd_rx.try_recv() {
+                    if let Some(reply) = mock_reply(&cmd) {
+                        if tx.send(TransportEvent::Bytes(reply)).is_err() {
+                            return;
+                        }
+                    }
+                }
+                let dt = interval.as_secs_f32();
+                let bytes = mock.tick(dt);
+                if tx.send(TransportEvent::Bytes(bytes)).is_err() {
+                    return; // app dropped the receiver — exit quietly
+                }
+                thread::sleep(interval);
+            }
+        });
+
+        Ok(rx)
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.cmd_tx
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "transport not started"))?
+            .send(bytes.to_vec())
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "mock thread gone"))
+    }
+
+    fn name(&self) -> String {
+        "MOCK-ADAPTER".into()
+    }
+}
+
+/// Canned responses for commands sent to the simulator (PING/GETVCC/GETTMP/GETCFG).
+fn mock_reply(cmd: &[u8]) -> Option<Vec<u8>> {
+    let has = |needle: &[u8]| cmd.windows(needle.len()).any(|w| w == needle);
+    if has(b"PING") {
+        return Some(encode_frame(&[12, 0]));
+    }
+    if has(b"GETVCC") {
+        // supply voltage u32 BE; ~12.4 V in millivolts
+        return Some(encode_frame(&[15, 0x00, 0x00, 0x30, 0x68]));
+    }
+    if has(b"GETTMP") {
+        return Some(encode_frame(&[14, 0, 0, 0, 39])); // 39 °C
+    }
+    if has(b"GETCFG") {
+        return Some(encode_frame(&mock_config_payload()));
+    }
+    None
+}
+
+/// 59-byte config reply (opcode 4) with benign defaults — mirrors PROTOCOL §2.4.
+pub(crate) fn mock_config_payload() -> Vec<u8> {
+    let mut p = vec![4u8];
+    p.extend_from_slice(&[1, 0, 0, 0]); // code_version
+    p.extend_from_slice(&0u32.to_le_bytes()); // eeprom word
+    p.extend_from_slice(&[0u8; 32]); // system password (none)
+    for v in [100u16, 70, 105, 60, 120, 90, 115] {
+        p.extend_from_slice(&v.to_le_bytes());
+    }
+    p.push(0); // pre-emptive fan duration
+    p.extend_from_slice(&0u32.to_le_bytes()); // ram word
+    // NOTE: field order above follows U(int[]) in PROTOCOL §2.4 — adjust if a
+    // real device capture disagrees; the decoder treats it as opaque bytes.
+    p
+}
+
+// ---------------------------------------------------------------------------
+// RFCOMM transport
+// ---------------------------------------------------------------------------
+
+/// Bluetooth MAC with conversion helpers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacAddr(pub [u8; 6]);
+
+impl MacAddr {
+    /// Parse "AA:BB:CC:DD:EE:FF" (case-insensitive).
+    pub fn parse(s: &str) -> io::Result<Self> {
+        let parts: Vec<&str> = s.split(':').collect();
+        if parts.len() != 6 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad MAC"));
+        }
+        let mut b = [0u8; 6];
+        for (i, p) in parts.iter().enumerate() {
+            b[i] = u8::from_str_radix(p, 16)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad MAC octet"))?;
+        }
+        Ok(MacAddr(b))
+    }
+
+    /// `sockaddr_rc.rc_bdaddr` layout — reverse of display order (matches
+    /// BlueZ `str2ba`: b[5] = first displayed octet). Documented + tested.
+    pub fn to_bdaddr(&self) -> [u8; 6] {
+        let m = self.0;
+        [m[5], m[4], m[3], m[2], m[1], m[0]]
+    }
+}
+
+const AF_BLUETOOTH: i32 = 31;
+const BTPROTO_RFCOMM: i32 = 3;
+
+#[repr(C)]
+struct SockAddrRc {
+    rc_family: u16,
+    rc_bdaddr: [u8; 6],
+    rc_channel: u8,
+}
+
+/// Raw `AF_BLUETOOTH`/`BTPROTO_RFCOMM` connection (Linux/BlueZ).
+pub struct RfcommTransport {
+    mac: String,
+    fd: Option<std::os::fd::RawFd>,
+}
+
+impl RfcommTransport {
+    pub fn connect(mac: &str, channel: u8) -> io::Result<Self> {
+        let addr = MacAddr::parse(mac)?;
+        let bd = addr.to_bdaddr();
+        unsafe {
+            let fd = libc::socket(AF_BLUETOOTH, libc::SOCK_STREAM, BTPROTO_RFCOMM);
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let sa = SockAddrRc {
+                rc_family: AF_BLUETOOTH as u16,
+                rc_bdaddr: bd,
+                rc_channel: channel,
+            };
+            let rc = libc::connect(
+                fd,
+                &sa as *const SockAddrRc as *const libc::sockaddr,
+                std::mem::size_of::<SockAddrRc>() as libc::socklen_t,
+            );
+            if rc < 0 {
+                let e = io::Error::last_os_error();
+                libc::close(fd);
+                return Err(e);
+            }
+            Ok(Self {
+                mac: mac.to_string(),
+                fd: Some(fd),
+            })
+        }
+    }
+}
+
+impl Transport for RfcommTransport {
+    fn start(&mut self) -> io::Result<Receiver<TransportEvent>> {
+        let (tx, rx) = channel();
+        let raw = self
+            .fd
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "not connected"))?;
+        let name = self.mac.clone();
+
+        // reader thread gets its own fd; writer uses the original
+        let read_fd = unsafe { libc::dup(raw) };
+        if read_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _ = tx.send(TransportEvent::Connected(name));
+        thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            loop {
+                let n = unsafe {
+                    libc::read(read_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+                };
+                if n > 0 {
+                    if tx
+                        .send(TransportEvent::Bytes(buf[..n as usize].to_vec()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                } else if n == 0 {
+                    let _ = tx.send(TransportEvent::Disconnected("EOF".into()));
+                    break;
+                } else {
+                    let e = io::Error::last_os_error();
+                    if e.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    let _ = tx.send(TransportEvent::Disconnected(e.to_string()));
+                    break;
+                }
+            }
+            unsafe { libc::close(read_fd) };
+        });
+
+        Ok(rx)
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let fd = self
+            .fd
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "not connected"))?;
+        let mut off = 0;
+        while off < bytes.len() {
+            let n = unsafe {
+                libc::write(
+                    fd,
+                    bytes[off..].as_ptr() as *const libc::c_void,
+                    bytes.len() - off,
+                )
+            };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "rfcomm write 0"));
+            }
+            off += n as usize;
+        }
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        self.mac.clone()
+    }
+}
+
+impl Drop for RfcommTransport {
+    fn drop(&mut self) {
+        if let Some(fd) = self.fd.take() {
+            unsafe { libc::close(fd) };
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Device scanner (paired devices via bluetoothctl)
+// ---------------------------------------------------------------------------
+
+/// List paired Bluetooth devices using `bluetoothctl devices`.
+/// Returns `(mac, name)` pairs; empty if bluetoothctl is unavailable.
+pub fn scan_paired_devices() -> Vec<(String, String)> {
+    match std::process::Command::new("bluetoothctl")
+        .arg("devices")
+        .output()
+    {
+        Ok(o) if o.status.success() => {
+            parse_bluetoothctl_devices(&String::from_utf8_lossy(&o.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Parse `bluetoothctl devices` output: `Device AA:BB:CC:DD:EE:FF Name...`.
+pub fn parse_bluetoothctl_devices(out: &str) -> Vec<(String, String)> {
+    out.lines()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("Device ")?;
+            let (mac, name) = rest.split_once(' ')?;
+            Some((mac.to_string(), name.trim().to_string()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::frame::FrameParser;
+
+    #[test]
+    fn mac_parsing_and_bdaddr_reversal() {
+        let m = MacAddr::parse("00:1A:7D:DA:71:13").unwrap();
+        assert_eq!(m.0, [0x00, 0x1A, 0x7D, 0xDA, 0x71, 0x13]);
+        // str2ba order: b[5] = first displayed octet
+        assert_eq!(m.to_bdaddr(), [0x13, 0x71, 0xDA, 0x7D, 0x1A, 0x00]);
+        assert!(MacAddr::parse("nope").is_err());
+        assert!(MacAddr::parse("00:1A:7D:DA:71:GG").is_err());
+    }
+
+    #[test]
+    fn parse_bluetoothctl_output() {
+        let sample = "Device 98:DA:60:07:6B:00 OBD1READ\n\
+                      Device 20:17:01:02:03:04 Some Radio\nnot a device line\n";
+        let devs = parse_bluetoothctl_devices(sample);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0], ("98:DA:60:07:6B:00".into(), "OBD1READ".into()));
+        assert_eq!(devs[1].1, "Some Radio");
+    }
+
+    #[test]
+    fn mock_transport_end_to_end() {
+        let mut t = MockTransport::with_interval(99, Duration::from_millis(15));
+        let rx = t.start().unwrap();
+        let mut parser = FrameParser::new();
+
+        // collect some streamed frames + the Connected event
+        let mut connected = false;
+        let deadline = std::time::Instant::now() + Duration::from_millis(400);
+        while std::time::Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(TransportEvent::Connected(n)) => {
+                    assert_eq!(n, "MOCK-ADAPTER");
+                    connected = true;
+                }
+                Ok(TransportEvent::Bytes(b)) => parser.push(&b),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(connected, "should get Connected event");
+        let mut frames = 0;
+        while let Some(_payload) = parser.next_frame().expect("crc") {
+            frames += 1;
+        }
+        assert!(frames > 5, "expected streamed frames, got {frames}");
+
+        // PING → expect a PING ACK (opcode 12)
+        t.send(&encode_frame(b"PING")).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        let mut got_ping_ack = false;
+        while std::time::Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(TransportEvent::Bytes(b)) => {
+                    parser.push(&b);
+                    while let Some(payload) = parser.next_frame().expect("crc") {
+                        if payload[0] == 12 {
+                            got_ping_ack = true;
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(got_ping_ack, "PING should be acknowledged");
+    }
+}

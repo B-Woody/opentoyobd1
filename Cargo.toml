@@ -11,6 +11,7 @@ crc32fast = "1.5.6"
 crossterm = "0.29.0"
 csv = "1.4.0"
 dirs = "7.0.0"
+libc = "0.2.191"
 rand = "0.10.4"
 ratatui = "0.30.2"
 serde = { version = "1.0.229", features = ["derive"] }

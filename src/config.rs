@@ -71,6 +71,8 @@ pub struct Connection {
     pub reconnect_attempts: u8,
     /// App behaviour: PING keep-alive every 20 s.
     pub ping_interval_s: u64,
+    /// RFCOMM channel for the raw-socket path (SPP is usually channel 1).
+    pub rfcomm_channel: u8,
 }
 
 impl Default for Connection {
@@ -81,6 +83,7 @@ impl Default for Connection {
             auto_reconnect: true,
             reconnect_attempts: 5,
             ping_interval_s: 20,
+            rfcomm_channel: 1,
         }
     }
 }

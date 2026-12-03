@@ -95,25 +95,33 @@ impl MockAdapter {
 
         // --- emit frames ---------------------------------------------------
         let mut out = Vec::new();
-        let mut push = |op: u8, val: u8| out.extend_from_slice(&encode_frame(&[op, val]));
 
-        push(69, Self::rpm_raw(self.rpm));
-        push(66, Self::inj_raw(self.inj_ms));
-        push(67, Self::ign_raw(self.ign_deg));
-        push(71, Self::coolant_raw(self.coolant_c));
-        push(72, Self::tps_raw(self.throttle_pct));
-        push(73, self.speed_kmh.clamp(0.0, 255.0) as u8);
-        push(70, Self::vaf_raw(self.vaf_v));
-        push(68, (self.iac_pct * 2.55).clamp(0.0, 255.0) as u8);
-        push(74, Self::o2_raw(10.0 * (self.o2_phase).sin()));
-        push(75, Self::o2_raw(10.0 * (self.o2_phase + 0.4).sin()));
-        push(76, Self::bs1_bits());
-        push(77, Self::bs2_bits(self.throttle_pct));
-
-        // stats frame (battery/VF1/trip channels) every ~0.5 s
         if self.ticks % 8 == 0 {
-            out.extend_from_slice(&self.stats_frame());
+            // periodically the RPM frame carries the full async block
+            // (battery/VF1/trip channels) per PROTOCOL §2.6
+            let mut p = vec![69u8, Self::rpm_raw(self.rpm)];
+            p.extend_from_slice(&self.async_fields());
+            out.extend_from_slice(&encode_frame(&p));
+        } else {
+            out.extend_from_slice(&encode_frame(&[69, Self::rpm_raw(self.rpm)]));
         }
+        out.extend_from_slice(&encode_frame(&[66, Self::inj_raw(self.inj_ms)]));
+        out.extend_from_slice(&encode_frame(&[67, Self::ign_raw(self.ign_deg)]));
+        out.extend_from_slice(&encode_frame(&[71, Self::coolant_raw(self.coolant_c)]));
+        out.extend_from_slice(&encode_frame(&[72, Self::tps_raw(self.throttle_pct)]));
+        out.extend_from_slice(&encode_frame(&[73, self.speed_kmh.clamp(0.0, 255.0) as u8]));
+        out.extend_from_slice(&encode_frame(&[70, Self::vaf_raw(self.vaf_v)]));
+        out.extend_from_slice(&encode_frame(&[
+            68,
+            (self.iac_pct * 2.55).clamp(0.0, 255.0) as u8,
+        ]));
+        out.extend_from_slice(&encode_frame(&[74, Self::o2_raw(10.0 * (self.o2_phase).sin())]));
+        out.extend_from_slice(&encode_frame(&[
+            75,
+            Self::o2_raw(10.0 * (self.o2_phase + 0.4).sin()),
+        ]));
+        out.extend_from_slice(&encode_frame(&[76, Self::bs1_bits()]));
+        out.extend_from_slice(&encode_frame(&[77, Self::bs2_bits(self.throttle_pct)]));
 
         // scripted CEL episode every ~90 s: 3 s of live blips then one stored code
         if self.t >= self.cel_next {
@@ -199,9 +207,10 @@ impl MockAdapter {
         b
     }
 
-    /// Multi-field stats frame (opcode 13) with the async block per PROTOCOL §2.6.
-    fn stats_frame(&self) -> Vec<u8> {
-        let mut p: Vec<u8> = vec![13, 0];
+    /// Async block fields per PROTOCOL §2.6 — appended after payload[0..2] of a
+    /// channel frame (they land at frame[4..]). 37 bytes.
+    pub(crate) fn async_fields(&self) -> Vec<u8> {
+        let mut p: Vec<u8> = Vec::new();
         let word = |p: &mut Vec<u8>, v: u16| {
             p.push((v >> 8) as u8);
             p.push((v & 0xff) as u8);
@@ -234,7 +243,7 @@ impl MockAdapter {
         word(&mut p, 3000);
         p.push(10);
         word(&mut p, 2800);
-        encode_frame(&p)
+        p
     }
 }
 
@@ -261,7 +270,6 @@ mod tests {
         for op in [69u8, 66, 67, 71, 72, 73, 70, 68, 74, 75, 76, 77] {
             assert!(ops.contains(&op), "missing opcode {op}");
         }
-        assert!(ops.contains(&13), "stats frame missing");
     }
 
     #[test]
