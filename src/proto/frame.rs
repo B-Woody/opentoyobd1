@@ -140,6 +140,27 @@ mod tests {
     }
 
     #[test]
+    fn encode_command_vectors_match_reference() {
+        // Reference vectors from tools/analysis/01-frame-codec.md §1.4 (zlib-verified).
+        assert_eq!(
+            encode_frame(b"GETCFG"),
+            [0x0C, 0x0C, 0x47, 0x45, 0x54, 0x43, 0x46, 0x47, 0x0F, 0x4B, 0xDA, 0x63]
+        );
+        assert_eq!(
+            encode_frame(b"GETTMP"),
+            [0x0C, 0x0C, 0x47, 0x45, 0x54, 0x54, 0x4D, 0x50, 0x76, 0x05, 0x33, 0x9A]
+        );
+        assert_eq!(
+            encode_frame(b"GETVCC"),
+            [0x0C, 0x0C, 0x47, 0x45, 0x54, 0x56, 0x43, 0x43, 0x6F, 0xBC, 0x8B, 0xA4]
+        );
+        assert_eq!(
+            encode_frame(b"RPWR"),
+            [0x0A, 0x0A, 0x52, 0x50, 0x57, 0x52, 0x27, 0xCE, 0x88, 0xB6]
+        );
+    }
+
+    #[test]
     fn roundtrip_single_frame() {
         let wire = encode_frame(PING_PAYLOAD);
         let mut p = FrameParser::new();

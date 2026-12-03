@@ -1,8 +1,11 @@
 # Build output
 /target
 
-# Toolchains / vendored binaries (stay local — too big for GitHub)
-/tools/
+# Tooling: keep the analysis docs + scripts, ignore downloaded toolchains
+/tools/*
+!/tools/analysis/
+!/tools/*.py
+!/tools/*.sh
 
 # Original APK & decompiled sources (copyrighted app — keep local only)
 /apk/
