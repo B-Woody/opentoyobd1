@@ -3,6 +3,7 @@ name = "toyobd1-tui"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "Terminal dashboard and reverse-engineered protocol notes for 1990s Toyota OBD1 readers (ZF-ScanTools TOYOCOM / OBD1READ)"
 
 [dependencies]
 anyhow = "1.0.105"

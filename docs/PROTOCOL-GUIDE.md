@@ -15,9 +15,12 @@ at the car’s diagnostic connector and is not a pinout or a wiring guide.
 **Evidence and scope.** The descriptions below come from the Android app’s reader and
 conversion code; [the engineering reference](../PROTOCOL.md) links the source notes.
 CRC vectors were independently calculated, and the clients have been exercised on
-synthetic streams. There is **no physical-adapter capture or vehicle calibration** in
-this repository. In particular, do not interpret a simulator screenshot as evidence of
-support for a particular reader or engine.
+synthetic streams. The first real-hardware capture happened on 2026-12-03 — a
+ZF-ScanTools OBD1READ reader feeding a 1998 Toyota HiAce, engine idling and parked,
+frames arriving at the protocol’s normal pace (~1.3 s apart). No driving has been
+verified, and no other reader generation or vehicle has been on real hardware at
+all; in particular, do not interpret a simulator screenshot as evidence of support
+for a particular reader or engine.
 
 ---
 
@@ -519,6 +522,8 @@ vendor app selects a reader per device:
 - Values map through the same math as §9.
 - A ready-made listener lives at [`tools/type1_probe.py`](../tools/type1_probe.py);
   OpenTOYOBD1 itself reads this stream with `--protocol type1`.
+- First hardware confirmation (2026-12-03): an OBD1READ reader on a 1998 HiAce,
+  engine idling and parked — no driving data verified yet.
 
 ### ELM327-style boxes
 

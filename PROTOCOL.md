@@ -4,8 +4,9 @@ Reverse-engineered from **TOYOBD1** (`zfapps.toyobd1` by ZF-Scantools, versionNa
 versionCode 222), decompiled from the APK's `classes.dex` with jadx 1.5.7. Selected findings were
 additionally verified against raw DEX bytecode with androguard. This is the implementation
 reference for **OpenTOYOBD1**. Unless a section says otherwise, it describes the Android
-app, not a hardware measurement or a feature of the Rust port. The Rust TUI currently
-reads native CRC-framed telemetry; type-1 and ELM327 are documented vendor paths only.
+app, not a hardware measurement or a feature of the Rust port. The Rust TUI reads the
+native CRC-framed telemetry **and** the type-1 13-byte stream (`--protocol type1`);
+ELM327 remains a documented vendor path only.
 
 * Full detail with per-claim code quotes: `tools/analysis/01-frame-codec.md` (framing & readers),
   `02-commands.md` (command catalog), `03-gauges-formulas.md` (value math), `04-trip-fuel-dtc-config.md`
@@ -13,6 +14,10 @@ reads native CRC-framed telemetry; type-1 and ELM327 are documented vendor paths
 * Decompiled sources: `decompiled/sources/` (gitignored); all `file:line` refs below point there.
 * Target vehicle for this project: 1998 Toyota HiAce (project brief says "1KT-TE" — verify; the
   closest app preset is "1KZ-TE 95-9X Landcruiser"; the protocol is engine-agnostic).
+* Hardware status: first real capture 2026-12-03 — an OBD1READ (type 1) reader on the 1998
+  HiAce, engine idling and parked; that session's first frame is a test vector in
+  `src/proto/type1.rs`. No driving has been verified; native-path readers have had no
+  hardware capture at all.
 
 ---
 

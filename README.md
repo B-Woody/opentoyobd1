@@ -17,12 +17,20 @@ Bluetooth dongle, and a laptop you can make look *extremely* cool at the servo.
 The van bounces, the wheels spin, and the numbers beside it come from the dashboard.
 Try `--mock` before you go anywhere near the driveway.
 
-**What’s been tested:** native framing, gauge conversions, CSV handling, and terminal
-rendering have automated tests. The protocol notes come from studying the Android app;
-there is **no recorded end-to-end test with a physical adapter or HiAce** in this repo.
-The screenshot is a simulator run, not a road test. Check vehicle-specific readings
-against the service manual before acting on them. Built with Hermes and a human who
-wanted the van to bounce a little more.
+**Hardware-testing status, because honesty is cool:** the framing, gauge conversions,
+CSV handling and terminal rendering all have automated tests, and the protocol notes
+come from studying the Android app. Real-hardware coverage so far is exactly **one
+short bench session**: a 1998 Toyota HiAce, engine idling and parked, through a
+ZF-ScanTools **OBD1READ** reader over Bluetooth on Linux — provisional wiring, the
+proper connector still to be soldered on. Live frames arrived at the genuine Toyota
+OBD1 pace (~1.3 s apart), and that session's first frame is now a test vector in the
+suite. **What hasn't happened yet: any actual driving.** No long drive, no
+speed/fuel/economy check against a real tank, no O2-under-load or timing-light
+session — treat those numbers as modelled until proven. The native (TOYOCOM/TOYOSRS)
+reader path is software-tested only, and the screenshot above is a simulator run,
+not a road test. Check vehicle-specific readings against the service manual before
+acting on them. Built with Hermes and a human who wanted the van to bounce a little
+more.
 
 ## So what is this, actually?
 
@@ -92,7 +100,8 @@ Both reader generations are supported: the native CRC-framed stream
 (TOYOCOM/TOYOSRS) and the 13-byte **OBD1READ** stream — pick the latter with
 `--protocol type1` (or `connection.protocol = "type1"`). ELM327 boxes are not
 supported. Type-1 readers are never written to, and their frames arrive about
-1.3 s apart.
+1.3 s apart. The type-1 path is the one with real-capture provenance so far; the
+native path has been exercised in the simulator only.
 
 ## Keybindings
 
@@ -148,9 +157,10 @@ csv = true
 
 If you want a Pi dash, a garage logger, or your own reader, start with the
 [protocol guide](docs/PROTOCOL-GUIDE.md) and [Python example](docs/examples/minimal_reader.py).
-They document what we could verify about framing and telemetry, and flag what still
-needs a hardware capture. The idea is to let more people build tools for the old
-Toyota diagnostic plug without having to start the investigation from scratch.
+They document what we could verify about framing and telemetry — including the first
+real-hardware capture — and flag what still needs a proper test drive. The idea is to
+let more people build tools for the old Toyota diagnostic plug without having to
+start the investigation from scratch.
 
 - [`docs/PROTOCOL-GUIDE.md`](docs/PROTOCOL-GUIDE.md) — the build-your-own guide (start here)
 - [`PROTOCOL.md`](PROTOCOL.md) — the fully-cited engineering reference
@@ -181,7 +191,8 @@ time the van's coolant warning flashed."
 
 **Does it work on my Toyota?** Check the adapter model, ECU and connector against the
 manufacturer’s compatibility information. Sharing a plug shape or engine family
-doesn’t establish compatibility, and we haven’t verified it on Woody’s HiAce.
+doesn’t establish compatibility. (For the record: exactly one idling bench session on
+Woody’s 1998 HiAce so far — see the hardware-testing note at the top.)
 
 **Why is there a van?** Because moon-buggy is a national treasure, and your HiAce
 deserves an instrument cluster that moonwalks.
