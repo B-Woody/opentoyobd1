@@ -140,6 +140,21 @@ pub struct Vehicle {
     pub coolant_invert: bool,
     /// Show second O2 sensor (app: `SHOW_TS2`).
     pub show_o2_bank2: bool,
+    /// ECU family: selects the fault-code table and status-bit labels.
+    /// `petrol` (default) keeps the app's existing tables; `ecd_diesel` is the
+    /// Toyota ECD (electronic diesel, e.g. 1KZ-TE) table from the repair manual.
+    pub ecu: EcuFamily,
+}
+
+/// ECU family — decides which fault-code descriptions and BS1/BS2 labels apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EcuFamily {
+    /// Petrol EFI ECUs (the app's original early/standard code tables).
+    #[default]
+    Petrol,
+    /// Toyota ECD electronic diesel (1KZ-TE and relatives).
+    EcdDiesel,
 }
 
 impl Default for Vehicle {
@@ -156,6 +171,7 @@ impl Default for Vehicle {
             speed_calibration: 1.0,
             coolant_invert: false,
             show_o2_bank2: false,
+            ecu: EcuFamily::Petrol,
         }
     }
 }
@@ -315,5 +331,13 @@ mod tests {
         assert_eq!(cfg.vehicle.cylinders, 8);
         assert_eq!(cfg.vehicle.injector_size_cc_min, 155.0); // default
         assert_eq!(cfg.units.fuel_mode, FuelMode::L100Km); // default
+        assert_eq!(cfg.vehicle.ecu, EcuFamily::Petrol); // default
+    }
+
+    #[test]
+    fn ecd_diesel_ecu_family_parses() {
+        let cfg: Config = toml::from_str("[vehicle]\necu = \"ecd_diesel\"\n").unwrap();
+        assert_eq!(cfg.vehicle.ecu, EcuFamily::EcdDiesel);
+        assert!(toml::from_str::<Config>("[vehicle]\necu = \"diesel\"\n").is_err());
     }
 }

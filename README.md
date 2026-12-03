@@ -113,6 +113,7 @@ cylinders = 4
 injector_size_cc_min = 155.0     # for the fuel math
 metering = "map_na"              # VAF/MAP/MAF preset — match your engine!
 ignition_offset_deg = 0.0        # if base timing was set with a light
+ecu = "petrol"                   # or "ecd_diesel" for 1KZ-TE-type ECD diesels
 
 [units]
 fuel_mode = "l100km"             # mpg | l100km | km_per_l | lph
@@ -138,6 +139,7 @@ csv = true
 If you want a Pi dash, a garage logger, or your own reader, start with the [protocol guide](docs/PROTOCOL-GUIDE.md) and [Python example](docs/examples/minimal_reader.py). They document what we could verify about framing and telemetry, including the first real-hardware capture, and flag what still needs a proper test drive. The idea is to let more people build tools for the old Toyota diagnostic plug without having to start the investigation from scratch.
 
 - [`docs/PROTOCOL-GUIDE.md`](docs/PROTOCOL-GUIDE.md) — the build-your-own guide (start here)
+- [`docs/vehicles/hiace-1kz-te.md`](docs/vehicles/hiace-1kz-te.md) — HiAce 1KZ-TE diagnosis connector pinout, fault codes and reference values from the Toyota manuals
 - [`PROTOCOL.md`](PROTOCOL.md) — the fully-cited engineering reference
 - [`tools/analysis/`](tools/analysis) — the raw reverse-engineering notes
 - [`src/proto/`](src/proto) — the Rust implementation, with unit tests
