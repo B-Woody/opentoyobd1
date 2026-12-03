@@ -1,4 +1,4 @@
-//! Protocol module — native (TOYOCOM/OBD1READ) framed protocol + ELM327 mode.
+//! Native framed protocol. The vendor’s separate type-1 and ELM327 formats are documented, not implemented here.
 //!
 //! See PROTOCOL.md at the repo root for the full reverse-engineered spec.
 

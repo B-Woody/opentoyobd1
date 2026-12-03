@@ -7,26 +7,17 @@ your own apps, dashboards, and gadgets for 1990s Toyotas.*
 
 ## Why this exists
 
-There's a whole class of small Bluetooth boxes sold for reading data out of 1990s Toyotas —
-the Toyota diagnostic plug (the little grey connector under the dash of almost every
-Toyota from ~1989–1995) predates OBD-II, never had a public protocol, and every commercial
-reader for it speaks a closed, undocumented dialect to a single vendor app.
+ZF-ScanTools made it possible for owners of older Toyotas to see what their ECUs
+are reporting. OpenTOYOBD1 documents the **adapter-to-host** link so the same hardware
+can also talk to a laptop, logger, or Pi dashboard. This is not the electrical protocol
+at the car’s diagnostic connector and is not a pinout or a wiring guide.
 
-That's a shame, because the boxes themselves are just dumb serial tunnelers, and the
-protocol — once you knock the obfuscation off — is simple, well-structured, and speaks
-for itself. When the vendor app eventually rots off the app store (it was last updated
-for devices old enough to vote), the hardware becomes e-waste *unless someone writes the
-protocol down*.
-
-So we did. This document contains everything needed to talk to a TOYOBD1-family adapter
-directly: the Bluetooth transport, the framing and checksums, every command, every byte
-offset, and the math that turns raw bytes into real engineering units. No app code is
-redistributed here — only protocol facts, verified against the wire and against a device
-we own, for interoperability.
-
-**Go build something.** A Raspberry Pi dash. An ESP32 gauge cluster. A home-server logger
-that emails you when your van runs hot. Old Toyotas deserve new tools, and there is no
-reason your 1998 HiAce should be less instrumented than a Tesla.
+**Evidence and scope.** The descriptions below come from the Android app’s reader and
+conversion code; [the engineering reference](../PROTOCOL.md) links the source notes.
+CRC vectors were independently calculated, and the clients have been exercised on
+synthetic streams. There is **no physical-adapter capture or vehicle calibration** in
+this repository. In particular, do not interpret a simulator screenshot as evidence of
+support for a particular reader or engine.
 
 ---
 
@@ -55,26 +46,23 @@ reason your 1998 HiAce should be less instrumented than a Tesla.
 
 **Hardware**
 
-- A TOYOBD1-family adapter (ZF-Scantools, or one of the rebadged clones). It is a small
-  box with a classic Bluetooth radio that plugs into the Toyota diagnostic connector
-  (the pre-OBD "diagnosis" plug — a 3-pin grey connector on most 1989–1995 Toyotas;
-  various 17-pin round and rectangular connectors exist on later models).
-- A 1990s Toyota that the box supports (the app preset list covers everything from
-  3S-GTE Celicas to 1KZ-TE diesel HiAces and Landcruisers).
-- Any host with Bluetooth: Linux/BlueZ, macOS, Windows, or a Pi/ESP32 with a serial
-  Bluetooth module.
+- A ZF-ScanTools reader that matches your Toyota’s ECU and connector, and a host that
+  supports Classic Bluetooth SPP. Check the manufacturer’s compatibility information;
+  connector position, shape and pin count are model-specific.
+- The bundled clients use Linux RFCOMM. Porting the byte-level code to another host
+  also requires an SPP-capable Bluetooth stack on that host.
 
 **Software**
 
 - Anything that can open a Classic Bluetooth **SPP (RFCOMM)** socket. On Linux this is
   built into BlueZ. No BLE, no pairing dance beyond the usual trust/allow.
-- This repo's Rust implementation (**OpenTOYOBD1**) is a complete reference — but the
+- This repo’s Rust implementation (**OpenTOYOBD1**) reads native framed telemetry; the
   protocol below is language-agnostic. A [minimal Python reader](examples/minimal_reader.py)
   ships alongside this guide.
 
 > **Scope note:** this guide describes the *native* protocol of the reader devices
 > (what the vendor app calls the "TOYOCOM / TOYOSRS" readers). Some newer adapter
-> generations instead expose an ELM327-style ASCII interface — see §12.
+> generations use other formats — see §12. Those sections describe vendor code, not working TUI modes.
 
 ---
 
@@ -98,13 +86,10 @@ There are three moving parts:
   (ping, read config, set thresholds, request fault codes, ...).
 - **You** speak that framed binary protocol. That's this document.
 
-Two facts changed everything for implementers:
-
-1. The box **streams data asynchronously** — you don't poll for each value. After
-   connecting, records arrive continuously (roughly ten per second per channel).
-2. The box is a **dumb pipe** — almost all the interesting math (turning raw bytes
-   into °C, ms, %, volts) happens *in the app*, not in the box. So this document
-   doubles as a math reference: §9 is where most of the value lives.
+The native reader dispatches channel records as they arrive; there is no per-gauge
+host polling loop in that reader. Record rate and startup behaviour can vary and have
+not been measured here. Most of the conversion from raw readings to °C, ms, % or V
+happens in the host application (§9).
 
 ---
 
@@ -112,10 +97,9 @@ Two facts changed everything for implementers:
 
 - **Classic Bluetooth SPP** (serial port profile). Standard SPP UUID:
   `00001101-0000-1000-8000-00805F9B34FB`.
-- A few special device revisions use a *second* UUID for their diagnostic port:
+- The Android app has a special mode using a *second* UUID:
   `00001201-0000-1000-8000-00805F9B34FB`.
-- The RFCOMM **channel is usually 1**, and that is what most implementations should use.
-  If a connection times out, try channels 1–3 or do a proper SDP lookup.
+- The Rust client defaults to RFCOMM **channel 1**. Use the channel advertised by your paired adapter if different.
 - There is **no baud rate** to set — the link is a virtual serial port and timing is
   entirely driven by the protocol (and your polling cadence).
 - **Keep-alive:** send a `PING` command every ~20 seconds. The box answers with a
@@ -144,10 +128,8 @@ $ sudo rfcomm connect /dev/rfcomm0 98:DA:60:XX:XX:XX 1
 ...but for real integrations, open an RFCOMM socket directly — every language has one
 (Python: `socket.AF_BLUETOOTH`; Rust: raw `AF_BLUETOOTH` socket; ESP32: `BluetoothSerial`).
 
-> **Finding the right device:** adapters in the wild share OUIs like `98:DA:60:*`,
-> `98:D3:31:*`, `20:17:01:*`, `00:13:EF:10:*`. If several paired devices exist, the
-> vendor app's own device database (fetched from `chidoken.blogspot.com`) maps MACs to
-> reader type — but for a first connection, just try each device and send a PING.
+> Pair the adapter you own and use its address and advertised channel. A Bluetooth
+> address prefix alone does not identify a reader’s protocol or establish ownership.
 
 ---
 
@@ -164,9 +146,10 @@ Every message, in both directions, is one frame:
 
 - **`LEN`** — total frame length in bytes, **written twice**. A frame is then
   `LEN` bytes long total: `2 (length) + payload + 4 (CRC)`, i.e. `LEN = payload + 6`.
-  Maximum frame is 2048 bytes (the length byte allows up to 255 anyway).
-- **op** — the first payload byte. For host→box commands this is `0x00` (see below);
-  for box→host data it identifies the record type (§7).
+  The one-byte field limits a frame to **255 bytes** (249 payload bytes). The Android
+  reader’s 2,048-element receive buffer is not a wire-length limit.
+- For an adapter reply, `frame[2]` is the opcode. For a read request such as `PING`,
+  it is the **first ASCII letter**; there is no extra opcode or zero prefix.
 - **CRC32** — standard IEEE CRC-32 (the same one as `zlib.crc32` / `java.util.zip.CRC32` /
   polynomial `0xEDB88320` reflected, init & xorout `0xFFFFFFFF`), computed over
   **all bytes except the trailing 4**, appended **big-endian**.
@@ -200,22 +183,22 @@ The receiver algorithm, exactly as the reference implementations do it:
 1. Read **2 bytes**. They must be **equal** (that's the duplicated LEN). If not, you are
    out of sync: drop **one** byte, and loop (the vendor app calls this the
    "PanicShifted alignment" path — note it only advances one byte, not two).
-2. Validate LEN: minimum 6, maximum 2048. Invalid → drop one byte, retry.
+2. A total below 6 cannot contain a header and CRC. Drop one byte and retry. A length of 6 has no payload to dispatch.
 3. Read the remaining `LEN − 2` bytes.
 4. Check CRC over `frame[0 .. LEN−4]` against the trailing 4 bytes (big-endian). Bad CRC
    → **drop the frame silently** and continue (do not disconnect; noise happens).
 5. Hand the payload (`frame[2 .. LEN−4]`) to your opcode dispatch (§7).
 
-A tolerant rolling-buffer implementation (Python) is in §14.
+The executable [Python reader](examples/minimal_reader.py) handles rolling buffers; §14 shows how to exercise it offline.
 
 ---
 
 ## 5. Talking to the adapter: commands
 
-Command frames are built as `[LEN][LEN][0x00][0x00] + ASCII-command + args + CRC` —
-in other words the **payload starts with two zero bytes** followed by the command
-mnemonic as plain ASCII (this is what the vendor app does; the two zeros appear to be a
-reserved opcode/channel pair).
+The template begins with two placeholders; the sender **replaces** them with the
+duplicated length. The next bytes are the ASCII mnemonic. For example, `PING` is
+four payload bytes, not six. See [the five vectors above](#worked-example-ping)
+and `X/AbstractC0069g.java:76–79` ([source notes](../tools/analysis/01-frame-codec.md)).
 
 | Command | Payload after LEN×2 | Password | Arguments | Reply |
 |---|---|---|---|---|
@@ -237,10 +220,9 @@ reserved opcode/channel pair).
 
 Notes:
 
-- **Password field** — when required, append **32 bytes**: the SHA-256 digest of the
-  password. Default password is `admin` (i.e. `SHA-256("admin")`), or the user's
-  password, Base64-decoded to raw bytes. For most readers you can skip password-gated
-  commands entirely — streaming data doesn't need them.
+- Some control commands are authenticated. OpenTOYOBD1 does not send them; use the
+  manufacturer’s app and instructions to configure your adapter. Treat configuration
+  replies as private and do not publish them with telemetry logs.
 - **16-bit values are little-endian** in command arguments (`[lo][hi]`).
 - **On/off flags** are usually `'O'` (0x4F) / `'-'` (0x2D), though some boxes
   accept `'O'`/`0x00`.
@@ -285,12 +267,12 @@ starts with an opcode:
 | `2` / `3` | password request / confirmation |
 | `4`  | config reply (§6) |
 | `5`  | "no CEL events" — fault-code stream is idle/clean |
-| `6` / `7` | **fault code event** — `7` = code read from long-term memory (§10) |
+| `6` / `7` | **fault code event** — the value byte, not the opcode, selects the code table (§10) |
 | `8`–`11` | command acks — value in `payload[1]` |
 | `12` | PING ack |
 | `13`, `32`, `34`, `35` | command acks (value byte) |
-| `14` | device temperature: byte at `payload[4]` (°C) |
-| `15` | supply voltage: u32 big-endian at `payload[1..5]` (millivolts) |
+| `14` | device temperature: raw byte at `payload[4]` (temperature units need a hardware check) |
+| `15` | supply voltage: u32 big-endian at `payload[1..5]` (the TUI assumes millivolts; scaling needs a hardware check) |
 | `33` | fan-controller data |
 | `65` | ECU identifier — gauge 113 |
 | `66`…`77` | **live channel records** — INJ, IGN, IAC, RPM, VAF, ECT, TPS, SPD, OX1, OX2, BS1, BS2 (see below) |
@@ -315,15 +297,15 @@ one per channel:
 | 77 | Status bits BS2 | `payload[1]` | 112 |
 | 65 | ECU id | `payload[1]` | 113 |
 
-The raw value is a single byte; §9 turns it into engineering units. **Every channel
-frame also carries the async block** (next section) — so a full snapshot arrives with
-every record, roughly every 50–100 ms.
+The raw value is one byte; §9 turns it into engineering units. These opcodes can
+also carry the async block. Only read fields present in the payload and never treat a
+missing field, its CRC bytes, or `0xFFFF` as a sensor reading.
 
 ---
 
 ## 8. The async block (battery, VF1, trip channels)
 
-Appended to every channel record (`opcode 65..77` and `83`), starting at
+When present, the block follows the raw channel byte (`opcode 65..77` and `83`), starting at
 `payload[2]` (i.e. `frame[4]`). All values are **u16 big-endian**; `0xFFFF` means
 "absent / not fitted":
 
@@ -334,10 +316,10 @@ Appended to every channel record (`opcode 65..77` and `83`), starting at
 | 6–7   | TT  | 206 | diagnostic channel |
 | 8–9   | VF2 | 207 | fuel-trim feedback #2 |
 | 10–11 | AB  | 208 | auxiliary diagnostic channel |
-| 12–13 | warning flag | — | 2 bytes: `1` = "activated", `2` = "**malfunction**" (severe); both `0xFF` = absent |
+| 12–13 | warning flag | — | both bytes required: `FF FF` absent; `00 00` off; non-zero first byte = active (1); otherwise non-zero second byte = malfunction (2) |
 | 14–15 | VF1 | 209 | fuel-trim feedback #1 (classic VF line) |
 | 16–17 | TC  | 210 | diagnostic terminal |
-| 19, 26, 33 | 3 × 7-byte "curve channel" triplets | 205/210/207 | `[type][A:u16][div:u8][C:u16]` + 1 pad; type 0 = TS, 1 = TC, 2 = VF2. C = raw value (e.g. VF voltage × 100-ish); A/div give the additional derivations the vendor app computes (`k = div / A × 1000`, `l = A/10`, `m = (C/10)/div`, `n = ((A/10)−(C/10))/div`) |
+| 19, 26, 33 | 3 × 7-byte "curve channel" triplets | 205/210/207 | `[type][A:u16][div:u8][C:u16]` + 1 pad; type 0 = TS, 1 = TC, 2 = VF2. skip if A is `0xFFFF`; C is the slot’s raw value. The Android reader also derives (`k = div / (A/10) × 1000` when A is non-zero, `l = A/10`, `m = (C/10)/div`, `n = ((A/10)−(C/10))/div`) |
 
 **Warning flag semantics:** `1` = a stored/streamed condition became active; `2` =
 serious malfunction — the vendor app plays an alarm for `2` and its fan-controller
@@ -348,17 +330,16 @@ Display it prominently.
 
 ## 9. Value math — raw bytes to real units
 
-This is the heart of the guide. All formulas verified against the vendor app's own
-tables and constants.
+These are host-side conversions, not independently calibrated measurements. Source classes and caveats are listed in [the gauge notes](../tools/analysis/03-gauges-formulas.md).
 
 ### 9.1 Single-byte channels
 
 | Channel | Formula | Notes |
 |---|---|---|
 | **Injector (101)** | `ms = raw × 0.125` | Duty% = `ms / (120000 / rpm) × 100` |
-| **Ignition (102)** | `deg = −table[raw] + offset` | `offset` is −15..+15 (user-calibrated distributor offset). **Negative = BTDC.** The 257-entry table is Toyota-specific — see `tables.rs` in this repo. |
+| **Ignition (102)** | `deg = −table[raw] + offset` | `offset` is −15..+15 (user-calibrated distributor offset). **Negative = BTDC.** The extracted table has 257 literals; a raw byte addresses only indices 0–255. The trailing entry is not used by this path (`Z/l.java:11,21–28`). |
 | **IAC (103)** | `% = raw / 2.55` | idle air control valve opening |
-| **RPM (104)** | `rpm = raw × 25`, except `raw = 75` → **engine stopped (0)** | sentinel value |
+| **RPM (104)** | `rpm = raw × 25`, except `raw = 3` → **0**; `raw = 75` → **1,875 rpm** | sentinel value |
 | **Air metering (105)** | depends on preset — see §9.4 | |
 | **Coolant (106)** | `°C = table[255 − raw]` (or `table[raw]` if inverted) | 256-entry NTC curve; both directions supported per vehicle. °F = C × 1.8 + 32. |
 | **TPS (107)** | piecewise curve: (0,0) (17,10) (51,30) (77,40) (104,55) (142,75) (169,90) (195,100) (210,110) | linear interpolation between points, clamp outside |
@@ -432,11 +413,17 @@ this is the #1 setup mistake.
 The reader firmware can **stream diagnostic fault codes**. You don't decode blink
 timing yourself — the box already did — you just watch opcodes 6 and 7:
 
-- Opcode **6** — code arrives live; `payload[1]` is the code **if `payload[1] < 100`**.
-- Opcode **7** — code came from long-term memory; value is **`payload[1] − 100`**.
-- Code **1** is suppressed (it means "normal condition").
-- Opcode **5** = no events (quiet). Some devices start/stop the CEL stream on request
-  (the `CEL` command with `'O'`/`'-'`).
+- Read `payload[1]` for **either** opcode. If it is below 100, look up the number
+  directly in the standard table. If it is at least 100, subtract 100 and use the
+  early table. Code 1 (normal condition) is suppressed after this conversion.
+- Example: `06 70` and `07 70` both carry decimal 112 → **early code 12**; `07 0C`
+  carries **standard code 12**, a different description. Opcode 7 changes message
+  routing in the Android app; it does not mean the fault is stored or historic.
+- Opcode 5 indicates no event. An unknown code stays numeric; substituting an entry
+  from the other table can point you to the wrong component.
+
+Source: `X/C0073k.java:68–109`, `Z/f.java:11,30–79` and `Z/g.java`;
+[quoted dispatch and description tables](../tools/analysis/04-trip-fuel-dtc-config.md).
 
 Code descriptions (as shipped in the vendor app — share and enjoy):
 
@@ -494,7 +481,7 @@ km/L    = km/cc × 1000
 L/h     = liters per second × 3600
 ```
 
-Trip state: keep a running distance (`speed × Δt`) and fuel total; recompute
+Trip state: keep a running distance (`km/h × seconds / 3600`) and fuel total; recompute
 consumption; reset on demand. Sample at ~1 Hz — faster just adds noise.
 
 > **Heads-up on the vendor app:** it mixes two different Δt values (1.335 s vs
@@ -506,7 +493,7 @@ consumption; reset on demand. Sample at ~1 Hz — faster just adds noise.
 
 ## 12. Device variants: type-1 and ELM327 modes
 
-The vendor app classifies adapters by MAC and runs one of several protocol readers:
+This section describes the **Android app**, not modes implemented by the current Rust or Python clients. The vendor app selects one of several readers:
 
 | Family | Protocol | Notes |
 |---|---|---|
@@ -550,8 +537,7 @@ responses parse as `41 <pid> <A> <B>`. Read until `'>'`; strip whitespace and
 
 ## 13. CSV log format (interoperability)
 
-The vendor app exports/imports CSV logs. If you write this format, your files import
-into the original app (and vice versa). Structure:
+The vendor app’s raw sample section is the interoperability target. Its parser is line-based; matching these columns is not proof of an Android round trip. Structure:
 
 - Every field double-quoted, comma delimiter, `\n` line endings.
 - The machine-readable section sits between the markers `"raw_data_ahead"` and
@@ -562,71 +548,43 @@ into the original app (and vice versa). Structure:
 "---","timestamp","---","desc","mac","epoch_s"
 ```
 
-- All values are **raw bytes** (decode with §9); `timestamp` is
+- The primary sensor columns are raw integers (decode with §9); `timestamp` is
   `yyyy-MM-dd HH:mm:ss_SSS`; `epoch_s` is unix seconds. The importer is tolerant —
   it splits naively on `,`, accepts 19/20 columns, and parses floats after
   swapping `,` → `.`.
 
-Our Rust tool writes exactly this section (plus a human-readable header), so logs
-round-trip between implementations. If you build your own thing, consider emitting
-the same block — interop is free.
+OpenTOYOBD1 creates a new `OBD1_yy-mm-dd-HH-MM.csv` for each recording. If that
+name exists, it tries `_001`, `_002`, etc., without replacing the original. Each
+complete row is flushed to the file. An adapter disconnect ends that recording.
+
+The Android importer splits lines on literal commas. To preserve its column count,
+OpenTOYOBD1 replaces commas in text with semicolons, double quotes with apostrophes,
+and line breaks with spaces; a reserved section-marker name gets a trailing space.
+The Android app itself has not been run on these files.
+
+The logger skips rows without fresh speed, RPM and injector readings. Other optional
+sensor columns still use zero placeholders in this legacy format: a zero in an old
+file is not proof of a measured zero. Trip reports accept 19- or 20-column records,
+use timestamp fractions where available, and do not integrate across gaps over three
+seconds. Speed and fuel coverage are reported separately; economy uses only time
+covered by both. The report uses the vehicle calibration selected **at import**.
 
 ---
 
 ## 14. Example code: minimal Python reader
 
-A complete, runnable reference implementation ships at
-[`examples/minimal_reader.py`](examples/minimal_reader.py). The heart of it:
+The [Python reader](examples/minimal_reader.py) sends PING, parses incoming frames,
+and prints selected readings. Ignition and coolant are labelled **raw**, not converted;
+the full lookup tables live in Rust. To exercise the framing and decoding without a
+car, run this from the repository root:
 
-```python
-import socket, struct, zlib
-
-def make_frame(payload: bytes) -> bytes:
-    total = len(payload) + 6
-    body = bytes([total, total]) + payload
-    return body + zlib.crc32(body).to_bytes(4, "big")
-
-def parse(buffer: bytearray):
-    """Yield payloads from a rolling buffer. Drops resync/CRC-bad frames."""
-    while len(buffer) >= 2:
-        if buffer[0] != buffer[1]:      # length bytes must match
-            del buffer[0]               # resync: drop ONE byte
-            continue
-        n = buffer[0]
-        if not (6 <= n <= 2048):
-            del buffer[0]
-            continue
-        if len(buffer) < n:
-            return                       # need more bytes
-        raw = bytes(buffer[:n])
-        del buffer[:n]
-        if zlib.crc32(raw[:-4]) != struct.unpack(">I", raw[-4:])[0]:
-            continue                     # bad CRC — drop silently
-        yield raw[2:-4]                  # the payload
-
-sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM,
-                     socket.BTPROTO_RFCOMM)
-sock.connect(("98:DA:60:XX:XX:XX", 1))   # your adapter's MAC, channel 1
-sock.sendall(make_frame(b"PING"))
-
-buf = bytearray()
-while True:
-    buf += sock.recv(4096)
-    for payload in parse(buf):
-        op = payload[0]
-        if op == 12:
-            print("ping ok")
-        elif op == 69:                    # RPM
-            raw = payload[1]
-            print(f"RPM: {'0 (stopped)' if raw == 75 else raw * 25}")
-        elif op == 71:                    # coolant — needs the lookup table
-            print(f"ECT raw: {payload[1]}  (see tables.rs for the °C curve)")
+```sh
+python3 -m unittest discover -s docs/examples
 ```
 
-The full script adds the coolant/ignition tables, a reconnect loop, and a
-text dashboard. For a much more complete implementation (TUI, trip computer,
-logging, fault codes — everything in this guide), read the Rust source in this
-repository.
+With the native reader paired on Linux, pass your adapter address to the example:
+`python3 docs/examples/minimal_reader.py AA:BB:CC:DD:EE:FF 1` (replace the address
+and channel). It owns and closes its socket on EOF and retries connection errors.
 
 ---
 
@@ -639,27 +597,22 @@ repository.
 3. **Frames < 256 bytes only.** LEN is one byte. Never expect a frame ≥ 256 bytes;
    the largest command payload is ~66 bytes.
 4. **`0xFFFF` means "absent"** in async-block fields — render as `—`, never as 65535.
-5. **RPM has a sentinel:** raw 75 = 0 rpm, not 1875. Don't let your engine
-   "idle" at 1875 rpm on the display.
+5. **RPM has a sentinel:** raw **3** scales to 75 and is displayed as zero; raw **75** is a valid 1,875 rpm. See `Z/q.java:17–19,45–50`.
 6. **Ignition timing is inverted** relative to the raw table (`−table[raw] + offset`)
    and negative means BTDC. Get this wrong and your timing reads backwards.
-7. **Ping every ~20 s**, or some firmware drops the link. And treat disconnects as
+7. **The vendor client pings every ~20 s.** Treat disconnects as
    routine: retry ~5 times with a few seconds between attempts.
 8. **Poll `GETCFG` every ~400 ms after connect** until the config arrives if you
    need the thresholds — the box doesn't announce readiness.
-9. **The adapter needs healthy voltage** — the vendor app flat-out refuses fault-code
-   reads below 10 V ("Battery voltage must be > 10v"). Homeschool-grade advice: get
-   the engine running before you trust a CEL readout.
-10. **Reader differences are real:** earlier boxes wait up to ~6 s on a dead link
-    before timing out; one later revision waits *forever* (we bounded it to 6 s in
-    our implementation — you should too).
-11. **Modelling the vendor app is optional.** Several vendor quirks are outright bugs
-    (a broken supported-PID mask for PIDs above 0x20, the mixed fuel-computation
-    timestep, a L/h unit slip). We documented them so you can recognize them — not
-    so you can reproduce them. Be *more* correct than the original.
-12. **The guessed "1KT-TE" engine in early notes is most likely 1KZ-TE** — pick the
-    closest preset (the protocol layer doesn't care; the preset only changes
-    metering/fuel math).
+9. **Use the vehicle and adapter service instructions**, not a generic voltage,
+   pinout, or engine-running rule inferred from an app’s UI. OpenTOYOBD1 listens for
+   codes; it does not put the ECU into a test mode or clear faults.
+10. **Timeouts are implementation details.** Older and later Android reader threads
+    differ here. Measure behaviour on your own hardware rather than assuming six
+    seconds of silence is a fault.
+11. **Fuel is an estimate.** The pulse-width model assumes metered injectors with
+    known flow, events and cylinder count. It is not a calibration for a diesel pump.
+    Check it against distance travelled and measured fill-ups before relying on it.
 
 ---
 
@@ -676,11 +629,9 @@ repository.
 - **`tools/gen_tables.py`** — regenerate the numeric tables from the decompiled
   sources if you set up your own toolchain.
 
-**This protocol was recovered by observing a device we own and studying how its
-companion app talks to it — for interoperability.** Protocol facts want to be free;
-old cars want to be hacked on. If you build something cool with this — a rally
-computer, a diesel HiAce glow-plug watcher, a CAN-bridge for your classic — put it
-on GitHub so the next person with a 30-year-old Toyota finds it in five minutes
-instead of five weeks.
+This is an independent interoperability project. If you use it with real hardware,
+contributions are especially valuable when they identify the adapter model and ECU,
+the units checked, and which readings were compared. Strip MACs, configuration
+replies, and identifying log metadata before sharing a capture.
 
 *— the crew behind OpenTOYOBD1. Huge thanks to ZF-ScanTools — none of this exists without them.*

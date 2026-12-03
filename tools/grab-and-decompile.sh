@@ -1,38 +1,14 @@
 #!/usr/bin/env bash
-# Copy TOYOBD1 APK from the laptop to the server and decompile with jadx.
+# Optional private interoperability research. A normal build does not need an APK.
 set -euo pipefail
-SSHK=/home/hermeswebui/.hermes/keys
-PROJ=/opt/data/projects/toyobd1-tui
-APK="$PROJ/apk/TOYOBD1_2026-08-21_APKPure.apk"
-
-echo "=== [1/5] scp from laptop ($(date +%H:%M:%S)) ==="
-scp -i $SSHK/woody-laptop_access -o UserKnownHostsFile=$SSHK/known_hosts \
-  "woody@10.0.0.10:/home/woody/Downloads/TOYOBD1_2026-08-21_APKPure.apk" "$APK"
-
-echo "=== [2/5] sha256 (local then remote) ==="
-sha256sum "$APK"
-ssh -i $SSHK/woody-laptop_access -o UserKnownHostsFile=$SSHK/known_hosts \
-  woody@10.0.0.10 "sha256sum ~/Downloads/TOYOBD1_2026-08-21_APKPure.apk"
-
-echo "=== [3/5] zip info ==="
-python3 - "$APK" <<'PYEOF'
-import sys, zipfile
-z = zipfile.ZipFile(sys.argv[1])
-ns = z.namelist()
-print(len(ns), "entries")
-print("dex:", [x for x in ns if x.endswith(".dex")])
-print("manifest:", [x for x in ns if x.endswith("AndroidManifest.xml")])
-PYEOF
-
-echo "=== [4/5] jadx decompile ($(date +%H:%M:%S)) ==="
-source "$PROJ/tools/env.sh"
-cd "$PROJ"
-rm -rf decompiled
-BAD=""
-if jadx --help 2>&1 | grep -q -- "--show-bad-code"; then BAD="--show-bad-code"; fi
-jadx -d decompiled -j 8 $BAD "$APK"
-
-echo "=== [5/5] summary ($(date +%H:%M:%S)) ==="
-find decompiled -name "*.java" | wc -l
-du -sh decompiled
-echo "ALL-DONE"
+if [[ $# != 1 || ! -f ${1:-} ]]; then
+    printf 'Usage: %s /path/to/your/local.apk\n' "$0" >&2
+    exit 2
+fi
+source "$(dirname -- "${BASH_SOURCE[0]}")/env.sh"
+command -v jadx >/dev/null || { printf 'jadx not found\n' >&2; exit 1; }
+out="$PROJECT/decompiled"
+# Never fetch from someone else's laptop or erase an existing analysis tree.
+mkdir -- "$out" || { printf 'Use a checkout without an existing decompiled/ directory.\n' >&2; exit 1; }
+sha256sum -- "$1"
+jadx -d "$out" -j 8 "$(realpath -- "$1")"

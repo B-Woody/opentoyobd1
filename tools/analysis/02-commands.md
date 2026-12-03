@@ -1,7 +1,7 @@
 # 02 — TOYOBD1 adapter command/request catalog
 
 Status: DRAFT v1 (comprehensive; every claim carries file:line). Companion doc: `01-frame-codec.md` (frame framing/CRC).
-All paths relative to `/opt/data/projects/toyobd1-tui/decompiled/sources/` (jadx output of classes.dex, R8-obfuscated).
+All paths relative to `decompiled/sources/` (jadx output of classes.dex, R8-obfuscated).
 Markers: **CONFIRMED** = directly visible in quoted code; **INFERRED** = reasoned from context; **ARTIFACT** = decompiler artifact, do not trust literally.
 
 ---

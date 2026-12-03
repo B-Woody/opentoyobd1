@@ -3,6 +3,7 @@
 //! The house look: rounded corners, muted blue-grey borders, a touch of
 //! gradient on display type.
 
+use ratatui::buffer::CellWidth;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType};
@@ -33,8 +34,11 @@ pub const FIGLET_SMALL: [&str; 5] = [
     "      |_|                                           ",
 ];
 
-/// The big banner as gradient-styled lines (cyan → blue).
-pub fn figlet_lines() -> Vec<Line<'static>> {
+/// The big banner, or the smaller wordmark if it wouldn't fit intact.
+pub fn figlet_lines(width: u16) -> Vec<Line<'static>> {
+    if FIGLET_TOYOBD1[0].cell_width() > width {
+        return figlet_small_lines(width);
+    }
     const GRAD: [Color; 6] = [
         Color::Rgb(150, 215, 255),
         Color::Rgb(130, 195, 250),
@@ -46,12 +50,12 @@ pub fn figlet_lines() -> Vec<Line<'static>> {
     FIGLET_TOYOBD1
         .iter()
         .zip(GRAD.iter())
-        .map(|(row, c)| Line::from(Span::styled(row.to_string(), Style::new().fg(*c))))
+        .map(|(row, c)| Line::from(Span::styled(*row, Style::new().fg(*c))))
         .collect()
 }
 
-/// The small wordmark, tinted cyan, for the dashboard side panel.
-pub fn figlet_small_lines() -> Vec<Line<'static>> {
+/// The small wordmark, or the plain name if only that fits.
+pub fn figlet_small_lines(width: u16) -> Vec<Line<'static>> {
     const TINTS: [Color; 5] = [
         Color::Rgb(150, 210, 240),
         Color::Rgb(130, 190, 232),
@@ -59,10 +63,18 @@ pub fn figlet_small_lines() -> Vec<Line<'static>> {
         Color::Rgb(105, 158, 216),
         Color::Rgb(98, 148, 208),
     ];
+    if FIGLET_SMALL[0].cell_width() > width {
+        const NAME: &str = "OpenTOYOBD1";
+        return if NAME.cell_width() <= width {
+            vec![Line::from(Span::styled(NAME, Style::new().fg(TINTS[0])))]
+        } else {
+            Vec::new()
+        };
+    }
     FIGLET_SMALL
         .iter()
         .zip(TINTS.iter())
-        .map(|(row, c)| Line::from(Span::styled(row.to_string(), Style::new().fg(*c))))
+        .map(|(row, c)| Line::from(Span::styled(*row, Style::new().fg(*c))))
         .collect()
 }
 
@@ -72,13 +84,13 @@ mod tests {
 
     #[test]
     fn figlets_are_rectangular() {
-        let w = FIGLET_TOYOBD1[0].chars().count();
+        let w = FIGLET_TOYOBD1[0].cell_width();
         for row in FIGLET_TOYOBD1 {
-            assert_eq!(row.chars().count(), w, "banner rows must align");
+            assert_eq!(row.cell_width(), w, "banner rows must align");
         }
-        let s = FIGLET_SMALL[0].chars().count();
+        let s = FIGLET_SMALL[0].cell_width();
         for row in FIGLET_SMALL {
-            assert_eq!(row.chars().count(), s, "small wordmark rows must align");
+            assert_eq!(row.cell_width(), s, "small wordmark rows must align");
         }
     }
 }

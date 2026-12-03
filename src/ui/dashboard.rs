@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Gauge, Paragraph, Sparkline, Wrap};
+use ratatui::widgets::{Borders, Gauge, Paragraph, Sparkline, Wrap};
 
 /// The dashboard cells, in focus order (↑/↓/←/→ or hjkl to move, Enter = inspect).
 pub const CELLS: &[GaugeCode] = &[
@@ -34,17 +34,33 @@ const SPARKS: &[GaugeCode] = &[
 ];
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
+    let per_col = CELLS.len().div_ceil(3);
+    let min_grid = per_col as u16; // one readable line per gauge
+    let van_height = if area.width >= crate::ui::van::PANEL_WIDTH && area.height >= 13 + min_grid {
+        13
+    } else {
+        0 // don't show a sliced van or displace the live readings
+    };
+    let remaining = area.height - van_height;
+    let spark_height = if remaining >= min_grid + 3 {
+        remaining.saturating_sub(3 * min_grid).clamp(3, 7)
+    } else {
+        0 // a bordered sparkline needs at least one plotting row
+    };
     let rows = Layout::vertical([
-        Constraint::Length(13), // van
-        Constraint::Min(9),     // telemetry grid
-        Constraint::Length(7),  // sparklines
+        Constraint::Length(van_height),
+        Constraint::Min(min_grid),
+        Constraint::Length(spark_height),
     ])
     .split(area);
 
     // --- van ---------------------------------------------------------------
-    let van = Paragraph::new(crate::ui::van::van_lines(app))
-        .block(panel().title(" ◈ OpenTOYOBD1 · moon-buggy "));
-    f.render_widget(van, rows[0]);
+    if !rows[0].is_empty() {
+        let block = panel().title(" ◈ OpenTOYOBD1 · moon-buggy ");
+        let van =
+            Paragraph::new(crate::ui::van::van_lines(app, block.inner(rows[0]).width)).block(block);
+        f.render_widget(van, rows[0]);
+    }
 
     // --- telemetry grid: 3 columns of gauge cells ---------------------------
     let cols = Layout::horizontal([
@@ -54,7 +70,6 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     ])
     .split(rows[1]);
 
-    let per_col = CELLS.len().div_ceil(3);
     for (ci, col_area) in cols.iter().enumerate() {
         let slice = &CELLS[ci * per_col..(ci * per_col + per_col).min(CELLS.len())];
         let cell_rows = Layout::vertical(
@@ -70,6 +85,9 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     }
 
     // --- sparklines ---------------------------------------------------------
+    if rows[2].is_empty() {
+        return;
+    }
     let spark_cols = Layout::horizontal(
         SPARKS
             .iter()
@@ -95,30 +113,37 @@ fn draw_cell(f: &mut Frame, area: Rect, app: &App, ui: &UiState, code: GaugeCode
         if selected { "▶" } else { " " },
         ch.map(|c| c.name).unwrap_or("?")
     );
-    let ratio = ch.map(|c| bar_ratio(code, c.value)).unwrap_or(0.0);
-    let label = ch
-        .map(|c| {
-            if code == GaugeCode::Injector && app.cfg.vehicle.injector_duty_display {
-                let rpm = app.channel_value(GaugeCode::Rpm).unwrap_or(0.0);
-                format!(
-                    "{:.1}% duty",
-                    crate::proto::gauges::inj_duty_percent(c.raw as u8, rpm)
-                )
-            } else {
-                fmt_value(code, &app.cfg, c.value)
-            }
-        })
-        .unwrap_or_else(|| "—".into());
-    let stale = ch.map(|c| !c.fresh(app.t, 3.0)).unwrap_or(true);
+    let reading = app.channel_value(code).and_then(|value| {
+        if code == GaugeCode::Injector && app.cfg.vehicle.injector_duty_display {
+            let rpm = app.channel_value(GaugeCode::Rpm)?;
+            let duty = crate::proto::gauges::inj_duty_percent(ch?.raw as u8, rpm);
+            Some((
+                f64::from((duty / 100.0).clamp(0.0, 1.0)),
+                format!("{duty:.1}% duty"),
+            ))
+        } else {
+            Some((bar_ratio(code, value), fmt_value(code, &app.cfg, value)))
+        }
+    });
+    let stale = reading.is_none();
+    let (ratio, label) = reading.unwrap_or_else(|| (0.0, "—".into()));
 
     let gauge = Gauge::default()
-        .block(panel().title(Span::styled(title, title_style)))
         .gauge_style(cell_style(app, code, stale))
-        .ratio(ratio)
-        .label(Span::styled(
-            label,
-            Style::new().fg(if stale { Color::DarkGray } else { Color::White }),
-        ));
+        .ratio(ratio);
+    let label_style = Style::new().fg(if stale { Color::DarkGray } else { Color::White });
+    let gauge = if area.height < 3 {
+        gauge
+            .block(panel().borders(Borders::LEFT | Borders::RIGHT))
+            .label(Span::styled(
+                format!("{title}{label}"),
+                if selected { title_style } else { label_style },
+            ))
+    } else {
+        gauge
+            .block(panel().title(Span::styled(title, title_style)))
+            .label(Span::styled(label, label_style))
+    };
     f.render_widget(gauge, area);
 }
 
@@ -154,12 +179,10 @@ pub fn inspect_lines(app: &App, code: GaugeCode) -> Vec<Line<'static>> {
             Style::new().fg(Color::Yellow).bold(),
         )));
         lines.push(Line::from(""));
-        let ch = app.telemetry.channels.get(&code);
         lines.push(Line::from(vec![
             Span::styled("live: ", Style::new().fg(Color::DarkGray)),
             Span::styled(
-                ch.map(|c| fmt_value(code, &app.cfg, c.value))
-                    .unwrap_or_else(|| "—".into()),
+                fmt_value(code, &app.cfg, app.channel_value(code).unwrap_or(f32::NAN)),
                 Style::new().fg(Color::White).bold(),
             ),
         ]));

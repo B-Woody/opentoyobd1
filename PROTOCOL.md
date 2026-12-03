@@ -3,7 +3,9 @@
 Reverse-engineered from **TOYOBD1** (`zfapps.toyobd1` by ZF-Scantools, versionName `2026-08-21`,
 versionCode 222), decompiled from the APK's `classes.dex` with jadx 1.5.7. Selected findings were
 additionally verified against raw DEX bytecode with androguard. This is the implementation
-contract for **OpenTOYOBD1**.
+reference for **OpenTOYOBD1**. Unless a section says otherwise, it describes the Android
+app, not a hardware measurement or a feature of the Rust port. The Rust TUI currently
+reads native CRC-framed telemetry; type-1 and ELM327 are documented vendor paths only.
 
 * Full detail with per-claim code quotes: `tools/analysis/01-frame-codec.md` (framing & readers),
   `02-commands.md` (command catalog), `03-gauges-formulas.md` (value math), `04-trip-fuel-dtc-config.md`
@@ -160,7 +162,7 @@ ASCII coincidence: 65-77 = `'A'..'M'` (per-channel frames).
 ### 2.6 Async block — rides on channel frames 65-77 and 83 (`m()`, `X/C0073k.java:446-570`)
 
 *(DEX-verified: opcodes 13/32/34/35 are plain acks; the extra words below are parsed for
-opcodes 65-77 and 83 — i.e. every single-value frame carries a full snapshot.)*
+opcodes 65-77 and 83. This identifies the carrier opcodes, not a guarantee that every field is present.)*
 u16 **big-endian**, `0xFFFF` = absent:
 
 | frame offset | gauge code | class | channel |
@@ -173,11 +175,13 @@ u16 **big-endian**, `0xFFFF` = absent:
 | 14-15 | — | flag `f816u` | 0 off / 1 activated (`f812x`) / 2 malfunction (`f813y`, "severe fault") |
 | 16-17 | 209 | `Z.w` | **VF1** |
 | 18-19 | 210 | `Z.w` | **TC** |
-| 21, 28, 35 | 3 × 7-byte blocks | `n()` | curve channels: type byte 0→TS(205), 1→TC(210), 2→VF2(207); `a=BE16@+1`, `div=byte@+3`, `c=BE16@+4`; stored: `f745m=(c/10)/div`, `f746n=((a/10)-(c/10))/div`, `f743k=div/(a/10)*1000`, `f744l=(int)(a/10)` |
+| 21, 28, 35 | 3 × 7-byte blocks | `n()` | curve channels: type byte 0→TS(205), 1→TC(210), 2→VF2(207); `a=BE16@+1` (skip slot when `0xFFFF`), `div=byte@+3`, `c=BE16@+4`; stored: `f745m=(c/10)/div`, `f746n=((a/10)-(c/10))/div`, `f743k=div/(a/10)*1000`, `f744l=(int)(a/10)` |
 
 ### 2.7 CEL (fault codes) decode — opcodes 6/7
-* `raw = frame[3]`; `raw < 100` → live/pending code (`Z.g`, gauge 204, code = raw).
-* `raw >= 100` → stored code (`Z.f`, gauge 203, code = raw − 100). Threshold `Z.f.f754t = 100`.
+* For either opcode, `raw = frame[3]`: `raw < 100` → standard table (`Z.g`, gauge 204, code = raw).
+* `raw >= 100` → early table (`Z.f`, gauge 203, code = raw − 100). `Z.f.f754t = 100`.
+  `X/C0073k.java:78–109` chooses the table before using opcode 7 to select a UI message;
+  neither opcode by itself is a stored/live indicator.
 * Code value **1 is suppressed** (normal condition). Full description tables: see §5.5 / notes 04 §2.2.
 
 ---
@@ -244,7 +248,7 @@ the standard rule `mask = 1 << (31 − ((id−1) & 31))` per 32-bit word, and no
 | 101 | Injector duration | `ms = raw × 0.125` | `Z.m`; duty% = `ms / (120000/rpm) × 100` |
 | 102 | Ignition timing | `deg = −table[raw] + distr_offset` | `Z.l`; 257-entry table; offset −15..+15; negative = BTDC |
 | 103 | IAC/ISC | `% = raw / 2.55` | `Z.k` |
-| 104 | RPM | `raw × 25`; 75 → 0 | `Z.q`; sentinel = engine stopped |
+| 104 | RPM | `raw × 25`; raw 3 → 0, raw 75 → 1875 | `Z/q.java:17–19,45–50` tests the *scaled* value against 75 |
 | 105 | VAF/MAF/MAP | per metering preset, §5.2 | `Z.x` |
 | 106 | Coolant (ECT) | `table[255 − raw]` °C; flag bit1 inverts; °F = C×1.8+32 | `Z.h`; 256-entry NTC table |
 | 107 | TPS | curve: (0→0)(17→10)(51→30)(77→40)(104→55)(142→75)(169→90)(195→100)(210→110) % | `Z.u`; analog mode only |
@@ -315,26 +319,32 @@ fuel_cc = PW_ms × (injSize_cc_per_min / 60000) × cylinders × events × 0.5 ×
 * Raw 20-col column order: `obj id, ECU, INJ, IGN, IAC, RPM, VAF, ECT, TPS, SPD, OX1, OX2, BS1,
   BS2, "---", timestamp (yyyy-MM-dd HH:mm:ss_SSS), "---", desc, MAC, epoch_s`.
 * Import tolerates 19/20-col rows; floats parsed after `,`→`.` replacement; naive `,` split.
+* OpenTOYOBD1: same-minute name collisions append `_001`, `_002`, … rather than
+  truncating a previous recording. Commas/quotes/line breaks in free text become
+  semicolons/apostrophes/spaces for the vendor’s simple splitter. See the
+  [CSV guide](docs/PROTOCOL-GUIDE.md#13-csv-log-format-interoperability) for missing
+  values, millisecond timestamps, and the three-second integration limit. Tested
+  against local fixtures, not the Android importer.
 * Full detail: `tools/analysis/04-trip-fuel-dtc-config.md` §3.
 
-## 8. Configuration reference
-All settings in SharedPreferences file `"TOYOBD1"`. Complete enumeration (units, alarm, engine
+## 8. Android configuration reference
+Android settings in SharedPreferences file `"TOYOBD1"`. Complete enumeration (units, alarm, engine
 specs incl. the 33-entry preset table, gear detection, display bits, app behaviour):
-`tools/analysis/04-trip-fuel-dtc-config.md` §4. Highlights for `config.toml`:
+`tools/analysis/04-trip-fuel-dtc-config.md` §4. These are **Android preference names**, not Rust TOML keys. For this TUI use the [README configuration example](README.md#configuration). Highlights:
 `FuelMode` (0=MPG/1=L100/2=KML/3=LPH), `spdMPH`, `gallon` (UK), `fahrenheit`,
 `ECT_AUDIO_ALARM` (°C, default 100), engine: `metering_preset`, `cyl_preset` (default 4),
 `inj_size_preset` (default 155 cc/min), `events_preset` (1), `tps_preset`, `inj_preset`,
 `flags_preset` (bitmask), `distr_offset` (−15..+15), `SEEDOCORR_PRESET` (1.0),
 gear: `MT_TRANSMISSION`, `SLIP_ALLOWANCE` (0.02), `MAX_GEAR_COUNT` (5), display `SHOW_*` bits.
 
-## 9. Port decisions (deliberate divergences from the app)
-1. Supported-PID gate: use the standard bit rule (app's is broken >0x20).
-2. Fuel/distance: single measured Δt (fix 1.335 vs 4806 mismatch).
-3. LPH: liters/h everywhere (avoid the cc/h bug).
-4. `C0074l` infinite wait: use a bounded timeout with reconnect.
-5. Ignore the unreachable assembly mode (`j1=0` bug); implement normal + special paths.
-6. O2 RICH/LEAN polarity: verify on hardware; provide an invert option.
-7. DTC: standard OBD1 code tables (app's) + our own code-history tracking (enhancement).
+## 9. Implemented scope and differences
+- The Rust TUI reads the native framed path. Sections 3 and 4 explain other vendor
+  readers for reference; this port has no raw type-1 parser or ELM327 poll loop.
+- Trip estimates use elapsed seconds, injector calibration and speed; report L/h in
+  **litres** per hour. They are estimates, not measured fuel use.
+- The diagnostics view records received CEL events. It does not initiate actuator
+  tests, alter the reader’s thresholds, or clear ECU faults. O2 polarity, pressure
+  and temperature calibration still need vehicle-specific confirmation.
 
 ## 10. Open questions
 - [ ] Confirm GETTMP units (raw byte at frame[6]) on hardware.

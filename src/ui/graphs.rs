@@ -94,12 +94,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         let enabled = ui.graph_enabled.get(i).copied().unwrap_or(true);
         let cursor = if ui.graph_index == i { "▶" } else { " " };
         let mark = if enabled { "[x]" } else { "[ ]" };
-        let value = app
-            .telemetry
-            .channels
-            .get(code)
-            .map(|c| fmt_value(*code, &app.cfg, c.value))
-            .unwrap_or_else(|| "—".into());
+        let value = fmt_value(
+            *code,
+            &app.cfg,
+            app.channel_value(*code).unwrap_or(f32::NAN),
+        );
         lines.push(Line::from(vec![
             Span::styled(format!("{cursor}{mark} "), Style::new().fg(*colour).bold()),
             Span::styled(format!("{label:<9}"), Style::new().fg(*colour)),

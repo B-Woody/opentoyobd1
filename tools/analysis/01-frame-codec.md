@@ -7,7 +7,7 @@ Verification method: claims below are marked **CONFIRMED** when the jadx Java is
 (scratch tooling, not part of this repo) — used where decompiler artifacts were suspected.
 **INFERRED** = semantics deduced from context, not directly proven by code.
 
-Primary files (all under `/opt/data/projects/toyobd1-tui/decompiled/sources/`):
+Primary files (all under `decompiled/sources/`):
 
 | file | role |
 |---|---|
@@ -884,8 +884,7 @@ UI triggers (`TOYOBD1Activity` broadcast receiver, lines 956-1025): `DisconnectP
 
 ## 12. Verification log (DEX cross-checks)
 
-Performed with a throwaway androguard install in
-`/home/hermeswebui/.hermes/cache/scratch/verify` against `classes.dex` extracted from
+Performed with a temporary androguard installation against `classes.dex` extracted from
 `apk/TOYOBD1_2026-08-21_APKPure.apk` (read-only use of the repo; nothing in the repo was modified
 outside `tools/analysis/`):
 

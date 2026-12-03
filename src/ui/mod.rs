@@ -10,7 +10,7 @@ pub mod van;
 
 pub use art::panel;
 
-use crate::app::{App, ConnState};
+use crate::app::{App, ConnState, STALE_AFTER_S};
 use crate::config::Config;
 use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
@@ -177,8 +177,6 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         Style::new().bg(Color::Rgb(24, 24, 48)).fg(Color::White)
     };
 
-    let cols = Layout::horizontal([Constraint::Min(40), Constraint::Length(60)]).split(area);
-
     let conn = match &app.conn {
         ConnState::Connected => Span::styled("● connected", Style::new().fg(Color::Green)),
         ConnState::Connecting => Span::styled("◌ connecting", Style::new().fg(Color::Yellow)),
@@ -205,19 +203,31 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
             Style::new().fg(Color::DarkGray),
         ),
     ]);
-    f.render_widget(Paragraph::new(left).style(base), cols[0]);
-
     let warn_line = if warnings.is_empty() {
-        Line::from(Span::styled(
-            "all systems nominal ",
-            Style::new().fg(Color::Green),
-        ))
+        if app
+            .telemetry
+            .channels
+            .values()
+            .any(|ch| ch.fresh(app.t, STALE_AFTER_S) && ch.value.is_finite())
+        {
+            Line::styled("no active warnings ", Style::new().fg(Color::Green))
+        } else {
+            Line::styled("no current telemetry ", Style::new().fg(Color::DarkGray))
+        }
     } else {
         Line::from(Span::styled(
             format!("⚠ {} ", warnings.join(" · ")),
-            Style::new().fg(Color::Red).bold(),
+            Style::new()
+                .fg(if flash_on { Color::White } else { Color::Red })
+                .bold(),
         ))
     };
+    let cols = Layout::horizontal([
+        Constraint::Min(40),
+        Constraint::Length(warn_line.width() as u16),
+    ])
+    .split(area);
+    f.render_widget(Paragraph::new(left).style(base), cols[0]);
     f.render_widget(
         Paragraph::new(warn_line)
             .style(base)
@@ -246,13 +256,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             Style::new().fg(Color::Red).bold(),
         ));
     }
-    let key = |k: &'static str, v: &'static str| {
-        vec![
-            Span::styled(format!(" {k}"), Style::new().fg(Color::Cyan)),
-            Span::raw(format!(" {v} ")),
-        ]
-    };
-    for (k, v) in [
+    let hints = [
         ("1-4/Tab", "tabs"),
         ("Enter", "inspect"),
         ("?", "help"),
@@ -261,8 +265,22 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         ("s", "scan"),
         ("M", "mock"),
         ("q", "quit"),
-    ] {
-        spans.extend(key(k, v));
+    ];
+    let mut room = usize::from(area.width).saturating_sub(spans.iter().map(Span::width).sum());
+    let roomy_width: usize = hints.iter().map(|(k, v)| k.len() + v.len() + 3).sum();
+    let pad = if roomy_width <= room { " " } else { "" };
+    for (k, v) in hints {
+        let width = k.len() + v.len() + 2 + pad.len();
+        let reserve = if k == "q" {
+            0
+        } else {
+            " q quit".len() + pad.len()
+        };
+        if width + reserve <= room {
+            spans.push(Span::styled(format!(" {k}"), Style::new().fg(Color::Cyan)));
+            spans.push(Span::raw(format!(" {v}{pad}")));
+            room -= width;
+        }
     }
     let status = Line::from(Span::styled(
         format!(" {}", app.status),
@@ -626,6 +644,330 @@ pub fn keybind_lines() -> Vec<Line<'static>> {
 mod tests {
     use super::*;
     use crossterm::event::{KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+
+    fn render<'a>(terminal: &'a mut Terminal<TestBackend>, app: &App, ui: &UiState) -> &'a Buffer {
+        terminal.draw(|f| draw(f, app, ui)).unwrap();
+        terminal.backend().buffer()
+    }
+
+    fn cells(buf: &Buffer, x: u16, y: u16, width: u16) -> String {
+        (x..x + width).map(|col| buf[(col, y)].symbol()).collect()
+    }
+
+    fn screen_rows(buf: &Buffer) -> Vec<String> {
+        (0..buf.area.height)
+            .map(|y| cells(buf, 0, y, buf.area.width))
+            .collect()
+    }
+
+    fn assert_banner(buf: &Buffer, x: u16, y: u16, expected: &[&str]) {
+        let rows: Vec<_> = expected
+            .iter()
+            .enumerate()
+            .map(|(i, row)| cells(buf, x, y + i as u16, Line::raw(*row).width() as u16))
+            .collect();
+        assert_eq!(rows, expected, "banner at ({x},{y}) on {:?}", buf.area);
+    }
+
+    #[test]
+    fn help_banner_preserves_every_rendered_row_on_resize() {
+        let app = App::new(Config::default(), true);
+        let ui = UiState {
+            help_open: true,
+            ..UiState::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(118, 40)).unwrap();
+        for (width, height, banner) in [
+            (118, 40, art::FIGLET_TOYOBD1.as_slice()),
+            (103, 32, art::FIGLET_TOYOBD1.as_slice()), // 91 inner columns
+            (102, 32, art::FIGLET_SMALL.as_slice()),
+            (80, 24, art::FIGLET_SMALL.as_slice()),
+            (60, 24, art::FIGLET_SMALL.as_slice()), // 52 inner columns
+            (59, 24, &["OpenTOYOBD1"]),
+            (48, 24, &["OpenTOYOBD1"]),
+            (118, 40, art::FIGLET_TOYOBD1.as_slice()),
+        ] {
+            terminal.backend_mut().resize(width, height);
+            let buf = render(&mut terminal, &app, &ui);
+            let inner = panel().inner(centered(buf.area, 90, 85));
+            assert_banner(buf, inner.x, inner.y + 2, banner);
+        }
+    }
+
+    #[test]
+    fn dashboard_banner_fits_beside_the_van_on_resize() {
+        let app = App::new(Config::default(), true);
+        let ui = UiState::default();
+        let mut terminal = Terminal::new(TestBackend::new(118, 40)).unwrap();
+        for (width, height, banner) in [
+            (118, 40, art::FIGLET_SMALL.as_slice()),
+            (80, 24, &["OpenTOYOBD1"]),
+            (62, 24, &["         "]), // less than a full name beside the van
+            (105, 40, art::FIGLET_SMALL.as_slice()), // exact fit inside both borders
+            (104, 40, &["OpenTOYOBD1"]),
+            (118, 40, art::FIGLET_SMALL.as_slice()),
+        ] {
+            terminal.backend_mut().resize(width, height);
+            let buf = render(&mut terminal, &app, &ui);
+
+            // First window row, after the border, 48-cell canvas and three-cell gutter.
+            assert_banner(buf, 52, 4, banner);
+            for (y, row) in banner.iter().enumerate() {
+                if let Some(x) = row.chars().position(|c| c != ' ') {
+                    assert!(
+                        matches!(buf[(52 + x as u16, 4 + y as u16)].fg, Color::Rgb(..)),
+                        "dashboard wordmark lost its tint on row {y}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dashboard_keeps_live_gauges_and_whole_van_at_common_heights() {
+        let mut app = App::new(Config::default(), true);
+        for (i, code) in dashboard::CELLS.iter().enumerate() {
+            let ch = app.telemetry.channels.get_mut(code).unwrap();
+            ch.value = 50.0 + i as f32;
+            ch.last_seen = app.t;
+            ch.history.push_back(ch.value);
+        }
+        app.van_phase = 1.0; // moving, suspension up one row
+        let ui = UiState::default();
+        let mut terminal = Terminal::new(TestBackend::new(118, 40)).unwrap();
+        for (width, height) in [(118, 40), (80, 24), (118, 40)] {
+            terminal.backend_mut().resize(width, height);
+            let buf = render(&mut terminal, &app, &ui);
+            let rows = screen_rows(buf);
+            let grid = rows.iter().position(|r| r.contains("▶ RPM")).unwrap();
+            let gauges = rows[grid..].join("\n");
+            let missing: Vec<_> = dashboard::CELLS
+                .iter()
+                .filter_map(|code| {
+                    let ch = &app.telemetry.channels[code];
+                    let value = fmt_value(*code, &app.cfg, ch.value);
+                    (!gauges.contains(&value)).then_some((ch.name, value))
+                })
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "hidden readings on {width}×{height}: {missing:?}"
+            );
+            let van = rows[..grid].join("\n");
+            assert!(
+                van.contains("▀▀▀▀") && van.contains("ECT"),
+                "clipped van or vitals"
+            );
+            let sparks = rows
+                .iter()
+                .position(|r| r.contains("RPM") && r.contains("VF1"))
+                .unwrap();
+            assert!(rows[sparks + 1].contains('█'), "empty sparkline panel");
+        }
+    }
+
+    #[test]
+    fn diagnostics_labels_the_code_table_and_time_since_receipt() {
+        use crate::app::CelEvent;
+        let mut app = App::new(Config::default(), true);
+        app.t = 40.0;
+        app.cel_log.extend([
+            CelEvent {
+                t: 30.0,
+                early: true,
+                code: 12,
+            },
+            CelEvent {
+                t: 38.0,
+                early: false,
+                code: 12,
+            },
+        ]);
+        let ui = UiState {
+            tab: Tab::Diag,
+            ..UiState::default()
+        };
+        for (width, height) in [(80, 24), (118, 40)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let buf = render(&mut terminal, &app, &ui);
+            let rows = screen_rows(buf);
+            for (label, time) in [
+                ("table", "received"),
+                ("early", "10s ago"),
+                ("standard", "2s ago"),
+            ] {
+                assert!(
+                    rows.iter()
+                        .any(|row| row.contains(label) && row.contains(time)),
+                    "missing {label} / {time} on {width}×{height}:\n{}",
+                    rows.join("\n")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostics_decodes_only_sampled_status_bytes() {
+        let mut app = App::new(Config::default(), true);
+        let ui = UiState {
+            tab: Tab::Diag,
+            ..UiState::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(118, 40)).unwrap();
+        let screen =
+            |app: &App, t: &mut Terminal<TestBackend>| screen_rows(render(t, app, &ui)).join("\n");
+        let cold = screen(&app, &mut terminal);
+        assert!(
+            cold.contains("BS1=—  BS2=—"),
+            "unseen status bytes must not be zero"
+        );
+        assert!(!cold.contains("LEAN") && !cold.contains("CLOSED"));
+
+        let ch = app.telemetry.channels.get_mut(&GaugeCode::Bs2).unwrap();
+        ch.raw = 0; // a real zero is a valid sample, including its active-low A/C bit
+        ch.value = 0.0;
+        ch.last_seen = app.t;
+        let partial = screen(&app, &mut terminal);
+        assert!(partial.contains("BS1=—  BS2=0b00000000"));
+        assert!(
+            partial
+                .lines()
+                .any(|l| l.contains("A/C  request") && l.contains("ON"))
+        );
+        assert!(!partial.contains("CLOSED"));
+        app.t += 4.0;
+        assert!(screen(&app, &mut terminal).contains("BS1=—  BS2=—"));
+    }
+
+    #[test]
+    fn compact_header_preserves_counters_and_readable_alarm_text() {
+        let mut app = App::new(Config::default(), true);
+        let ui = UiState::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let cold = cells(render(&mut terminal, &app, &ui), 0, 0, 80);
+        assert!(
+            cold.contains("frames=0") && cold.contains("no current telemetry"),
+            "{cold:?}"
+        );
+        let ch = app.telemetry.channels.get_mut(&GaugeCode::Coolant).unwrap();
+        ch.value = app.cfg.warnings.coolant_high_c;
+        ch.last_seen = app.t;
+        let buf = render(&mut terminal, &app, &ui);
+        let x = (0..80).find(|x| buf[(*x, 0)].symbol() == "⚠").unwrap();
+        let alarm = &buf[(x, 0)];
+        assert_ne!(alarm.fg, alarm.bg, "invisible alarm during red flash");
+    }
+
+    #[test]
+    fn compact_footer_keeps_the_quit_hint() {
+        let app = App::new(Config::default(), true);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let buf = render(&mut terminal, &app, &UiState::default());
+        let hints = cells(buf, 0, 22, 80);
+        assert!(
+            hints.contains("? help") && hints.contains("q quit"),
+            "{hints:?}"
+        );
+    }
+
+    #[test]
+    fn compact_help_shows_the_filtered_sensor_without_scrolling() {
+        let app = App::new(Config::default(), true);
+        let ui = UiState {
+            help_open: true,
+            help_query: "Injector Pulse Width".into(),
+            ..UiState::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let rows = screen_rows(render(&mut terminal, &app, &ui));
+        assert!(
+            rows.iter().any(|r| r.contains("▌ Injector Pulse Width")),
+            "search result hidden below the banner and keys"
+        );
+    }
+
+    #[test]
+    fn compact_diagnostics_keeps_both_status_banks_visible() {
+        let mut app = App::new(Config::default(), true);
+        for code in [GaugeCode::Bs1, GaugeCode::Bs2] {
+            let ch = app.telemetry.channels.get_mut(&code).unwrap();
+            ch.value = 0.0;
+            ch.last_seen = app.t;
+        }
+        let ui = UiState {
+            tab: Tab::Diag,
+            ..UiState::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let rows = screen_rows(render(&mut terminal, &app, &ui));
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("A/C  request") && r.contains("ON"))
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("O2FB O2 bank-2 feedback") && r.contains("off"))
+        );
+    }
+
+    #[test]
+    fn dashboard_duty_requires_both_live_samples() {
+        use crate::proto::frame::encode_frame;
+        let mut app = App::new(Config::default(), true);
+        app.cfg.vehicle.injector_duty_display = true;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut injector = |app: &App| {
+            screen_rows(render(&mut terminal, app, &UiState::default()))
+                .into_iter()
+                .find(|r| r.contains("Injector"))
+                .unwrap()
+        };
+        assert!(injector(&app).contains("Injector —"));
+        app.feed(&encode_frame(&[66, 16])); // 2 ms pulse, no RPM yet
+        assert!(injector(&app).contains("Injector —"));
+        app.feed(&encode_frame(&[69, 80])); // 2,000 rpm
+        assert!(injector(&app).contains("Injector 3.3% duty"));
+        app.feed(&encode_frame(&[69, 3])); // measured engine-stopped sentinel
+        assert!(injector(&app).contains("Injector 0.0% duty"));
+    }
+
+    #[test]
+    fn inspect_and_graph_legend_only_label_current_readings_as_live() {
+        use crate::proto::frame::encode_frame;
+        let mut app = App::new(Config::default(), true);
+        app.feed(&encode_frame(&[69, 80]));
+        let mut terminal = Terminal::new(TestBackend::new(118, 40)).unwrap();
+        for (time, expected) in [(0.0, "2000 rpm"), (STALE_AFTER_S + 1.0, "—")] {
+            app.t = time;
+            for (ui, marker) in [
+                (
+                    UiState {
+                        popup: Some(Popup::Inspect(GaugeCode::Rpm)),
+                        ..UiState::default()
+                    },
+                    "live: ",
+                ),
+                (
+                    UiState {
+                        tab: Tab::Graphs,
+                        ..UiState::default()
+                    },
+                    "▶[x] RPM",
+                ),
+            ] {
+                let row = screen_rows(render(&mut terminal, &app, &ui))
+                    .into_iter()
+                    .find(|r| r.contains(marker))
+                    .unwrap();
+                let reading = row.split_once(marker).unwrap().1.trim_start();
+                assert!(
+                    reading.starts_with(expected),
+                    "{marker} at {time}s: {reading:?}"
+                );
+            }
+        }
+    }
 
     fn key(c: KeyCode) -> KeyEvent {
         KeyEvent::new(c, KeyModifiers::NONE)

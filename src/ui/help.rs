@@ -28,7 +28,7 @@ pub fn draw(f: &mut Frame, app: &App, ui: &UiState, full: Rect) {
         Span::styled(" search: ", Style::new().fg(Color::Cyan)),
         Span::styled(
             if ui.help_query.is_empty() {
-                "(all — press / or just type)".into()
+                "(all — type to filter)".into()
             } else {
                 ui.help_query.clone()
             },
@@ -42,20 +42,16 @@ pub fn draw(f: &mut Frame, app: &App, ui: &UiState, full: Rect) {
     ]));
     lines.push(Line::from(""));
 
-    // FIGlet wordmark
-    lines.extend(art::figlet_lines());
-    lines.push(Line::from(""));
-
-    // keybindings block
-    lines.push(Line::from(Span::styled(
-        " — keys — ",
-        Style::new().fg(Color::Yellow).bold(),
-    )));
-    lines.extend(keybind_lines());
-    lines.push(Line::from(""));
-
-    // guide entries
     let entries: Vec<&guide::SensorGuide> = if ui.help_query.is_empty() {
+        // While searching, show matches directly below the input instead.
+        lines.extend(art::figlet_lines(block.inner(area).width));
+        lines.push(Line::from(""));
+        lines.push(Line::styled(
+            " — keys — ",
+            Style::new().fg(Color::Yellow).bold(),
+        ));
+        lines.extend(keybind_lines());
+        lines.push(Line::from(""));
         guide::GUIDE.iter().collect()
     } else {
         guide::search(&ui.help_query)
@@ -86,7 +82,7 @@ pub fn draw(f: &mut Frame, app: &App, ui: &UiState, full: Rect) {
 
     let para = Paragraph::new(lines)
         .block(block)
-        .wrap(Wrap { trim: true })
+        .wrap(Wrap { trim: false }) // leading spaces are part of the FIGlet glyphs
         .scroll((ui.help_scroll, 0));
     f.render_widget(para, area);
 }

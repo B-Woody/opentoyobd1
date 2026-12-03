@@ -1,7 +1,7 @@
 # 04 — Trip computer, fuel math, DTC/CEL handling, data-log format, configuration
 
 Source: jadx decompilation of `TOYOBD1_2026-08-21_APKPure.apk` (package `zfapps.toyobd1`, classes.dex, R8-obfuscated).
-Paths below are relative to `/opt/data/projects/toyobd1-tui/decompiled/` (`sources/...` = jadx Java, `resources/res/...` = decoded resources).
+Paths below are relative to `decompiled/` (`sources/...` = jadx Java, `resources/res/...` = decoded resources).
 Every claim is marked **CONFIRMED** (direct code quote) or **INFERRED** (derived reasoning). Decompiler artifacts are flagged.
 
 Helper scripts written during this analysis (in `tools/analysis/`): `resolve_strings.py` (X/M.java field → R.string name → text) and `resolve_ids.py` (X/I.java field → view id name, via `resources/res/values/public.xml`).

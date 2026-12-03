@@ -34,11 +34,17 @@ impl Config {
     }
 
     pub fn load_from(path: &Path) -> std::io::Result<Self> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let text = std::fs::read_to_string(path)?;
-        toml::from_str(&text).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        toml::from_str(&text).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{}: {e}", path.display()),
+            )
+        })
     }
 
     /// Persist to the default config path (settings-UI API; exercised by tests).
@@ -67,7 +73,7 @@ impl Config {
 pub struct Connection {
     /// Adapter Bluetooth MAC, e.g. "98:DA:60:07:6B:00". `None` = pick at runtime.
     pub device_mac: Option<String>,
-    /// Protocol selection; `auto` = classify by MAC like the app does.
+    /// Native framing is supported. Auto currently selects it without probing a device.
     pub protocol: Protocol,
     pub auto_reconnect: bool,
     /// App behaviour: 5 reconnect attempts.
@@ -94,7 +100,7 @@ impl Default for Connection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
-    /// Classify by MAC (device DB) then fall back to native framed protocol.
+    /// Default: native framed protocol. No MAC database or active probing.
     Auto,
     /// Native framed protocol (TOYOCOM/TOYOSRS family).
     Native,
@@ -182,6 +188,7 @@ impl Default for Units {
 #[serde(rename_all = "snake_case")]
 pub enum FuelMode {
     Mpg,
+    #[serde(rename = "l100km", alias = "l100_km")]
     L100Km,
     KmPerL,
     Lph,
@@ -252,9 +259,38 @@ mod tests {
     }
 
     #[test]
+    fn readme_config_and_legacy_fuel_spelling_load() {
+        let example = include_str!("../README.md")
+            .split_once("```toml\n")
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0;
+        let config: Config = toml::from_str(example).unwrap();
+        assert_eq!(config.units.fuel_mode, FuelMode::L100Km);
+        assert_eq!(
+            toml::from_str::<Config>("[units]\nfuel_mode='l100_km'")
+                .unwrap()
+                .units
+                .fuel_mode,
+            FuelMode::L100Km
+        );
+    }
+
+    #[test]
     fn missing_file_yields_default() {
         let cfg = Config::load_from(Path::new("/nonexistent/nope/config.toml")).unwrap();
         assert_eq!(cfg, Config::default());
+    }
+
+    #[test]
+    fn inaccessible_config_is_not_treated_as_absent() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml/config.toml");
+        assert_eq!(
+            Config::load_from(&path).unwrap_err().kind(),
+            std::io::ErrorKind::NotADirectory
+        );
     }
 
     #[test]

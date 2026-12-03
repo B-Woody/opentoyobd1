@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install rustup + stable toolchain into ./tools — no root required.
 set -euo pipefail
-TOOLS=/opt/data/projects/toyobd1-tui/tools
+TOOLS="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 export RUSTUP_HOME="$TOOLS/rustup"
 export CARGO_HOME="$TOOLS/cargo"
 mkdir -p "$RUSTUP_HOME" "$CARGO_HOME"

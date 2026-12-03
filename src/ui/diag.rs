@@ -1,6 +1,6 @@
 //! Diagnostics — decoded DTC/CEL log + live ECU switch indicator LEDs.
 
-use crate::app::App;
+use crate::app::{App, STALE_AFTER_S};
 use crate::dtc;
 use crate::proto::gauges;
 use crate::proto::opcodes::GaugeCode;
@@ -12,7 +12,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
-    let cols = Layout::horizontal([Constraint::Min(44), Constraint::Length(46)]).split(area);
+    // Keep LED names and states on the same line at 80 columns; CEL descriptions wrap.
+    let cols = Layout::horizontal([Constraint::Min(36), Constraint::Length(46)]).split(area);
 
     draw_cel_log(f, cols[0], app, ui);
     draw_leds(f, cols[1], app);
@@ -34,24 +35,23 @@ fn draw_cel_log(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
     } else {
         lines.push(Line::from(Span::styled(
             format!(
-                "{:<6} {:<44} {:<7} {:>6}",
-                "code", "description", "type", "age"
+                "{:<5} {:<8} {:>9}  description",
+                "code", "table", "received"
             ),
             Style::new().fg(Color::DarkGray).bold(),
         )));
         for ev in app.cel_log.iter().rev() {
-            let desc = dtc::describe(ev.stored, ev.code).unwrap_or("(unknown code)");
-            let (kind, colour) = if ev.stored {
-                ("stored", Color::Red)
-            } else {
-                ("live", Color::Yellow)
-            };
-            let age = app.t - ev.t;
+            let desc = dtc::describe(ev.early, ev.code).unwrap_or("(unknown code)");
+            let table = if ev.early { "early" } else { "standard" };
+            let received = format!("{:.0}s ago", app.t - ev.t);
             lines.push(Line::from(vec![
-                Span::styled(format!("{:<6}", ev.code), Style::new().fg(colour).bold()),
-                Span::raw(format!("{desc:<44}")),
-                Span::styled(format!("{kind:<7}"), Style::new().fg(colour)),
-                Span::styled(format!("{age:>5.0}s"), Style::new().fg(Color::DarkGray)),
+                Span::styled(
+                    format!("{:<5} ", ev.code),
+                    Style::new().fg(Color::Yellow).bold(),
+                ),
+                Span::raw(format!("{table:<8} ")),
+                Span::styled(format!("{received:>9}  "), Style::new().fg(Color::DarkGray)),
+                Span::raw(desc),
             ]));
         }
     }
@@ -61,7 +61,7 @@ fn draw_cel_log(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
         Style::new().fg(Color::DarkGray),
     )));
     lines.push(Line::from(Span::styled(
-        "Adapter needs >10 V and engine running for a reliable CEL pull.",
+        "Use the service procedure for your ECU. This view listens; it does not request or clear codes.",
         Style::new().fg(Color::DarkGray),
     )));
 
@@ -73,17 +73,46 @@ fn draw_cel_log(f: &mut Frame, area: Rect, app: &App, ui: &UiState) {
 }
 
 fn draw_leds(f: &mut Frame, area: Rect, app: &App) {
-    let raw = |code: GaugeCode| -> u8 {
+    let raw = |code: GaugeCode| {
         app.telemetry
             .channels
             .get(&code)
+            .filter(|ch| ch.fresh(app.t, STALE_AFTER_S))
             .map(|c| c.raw as u8)
-            .unwrap_or(0)
     };
     let b1 = raw(GaugeCode::Bs1);
     let b2 = raw(GaugeCode::Bs2);
 
     let mut lines: Vec<Line> = Vec::new();
+    let muted = Style::new().fg(Color::DarkGray);
+    if let Some(byte) = b2 {
+        switch_lines(&mut lines, byte);
+    } else {
+        lines.push(Line::styled("BS2: no recent switch or mixture data", muted));
+    }
+    lines.push(Line::from(""));
+    if let Some(byte) = b1 {
+        engine_lines(&mut lines, byte);
+    } else {
+        lines.push(Line::styled("BS1: no recent engine-state data", muted));
+    }
+    lines.push(Line::from(""));
+    let bits = |v: Option<u8>| v.map_or_else(|| "—".into(), |byte| format!("{byte:#010b}"));
+    lines.push(Line::styled(
+        format!(" BS1={}  BS2={}", bits(b1), bits(b2)),
+        muted,
+    ));
+    lines.push(Line::styled(format!(" {}", dtc::FUEL_PUMP_NOTE), muted));
+
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(panel().title(" indicator LEDs "))
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn switch_lines(lines: &mut Vec<Line<'static>>, b2: u8) {
     lines.push(Line::from(Span::styled(
         " — switches (BS2) — ",
         Style::new().fg(Color::Cyan).bold(),
@@ -113,7 +142,9 @@ fn draw_leds(f: &mut Frame, area: Rect, app: &App) {
         "LEAN",
     ));
     lines.push(led("TE+E1 diagnostic terminal", gauges::bs2::te_e1(b2)));
-    lines.push(Line::from(""));
+}
+
+fn engine_lines(lines: &mut Vec<Line<'static>>, b1: u8) {
     lines.push(Line::from(Span::styled(
         " — engine state (BS1) — ",
         Style::new().fg(Color::Cyan).bold(),
@@ -136,22 +167,6 @@ fn draw_leds(f: &mut Frame, area: Rect, app: &App) {
         "O2FB O2 bank-2 feedback",
         gauges::bs1::o2_bank2_feedback(b1),
     ));
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        format!(" BS1={b1:#010b}  BS2={b2:#010b}"),
-        Style::new().fg(Color::DarkGray),
-    )));
-    lines.push(Line::from(Span::styled(
-        format!(" {}", dtc::FUEL_PUMP_NOTE),
-        Style::new().fg(Color::DarkGray),
-    )));
-
-    f.render_widget(
-        Paragraph::new(lines)
-            .block(panel().title(" indicator LEDs "))
-            .wrap(Wrap { trim: true }),
-        area,
-    );
 }
 
 fn led(label: &str, active: bool) -> Line<'static> {

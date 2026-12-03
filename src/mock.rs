@@ -30,8 +30,7 @@ pub struct MockAdapter {
     o2_phase: f32,
     /// Public for tests: next scripted fault time.
     pub cel_next: f32,
-    odo_km: f64,
-    fuel_l: f64,
+
     ticks: u64,
 }
 
@@ -50,8 +49,7 @@ impl MockAdapter {
             vaf_v: 0.9,
             o2_phase: 0.0,
             cel_next: 25.0,
-            odo_km: 0.0,
-            fuel_l: 0.0,
+
             ticks: 0,
         }
     }
@@ -75,7 +73,6 @@ impl MockAdapter {
 
         let spd_target = ((self.rpm - 820.0).max(0.0) * 0.028).min(110.0);
         self.speed_kmh += (spd_target - self.speed_kmh) * (dt * 0.35).min(1.0);
-        self.odo_km += self.speed_kmh as f64 * dt as f64 / 3600.0;
 
         self.coolant_c += (88.0 - self.coolant_c) * (dt / 90.0) + (self.rpm / 6000.0) * dt * 0.02;
 
@@ -86,16 +83,12 @@ impl MockAdapter {
         self.vaf_v = (0.7 + self.rpm / 6500.0 * 2.8).min(4.9);
         self.o2_phase += dt * 2.5;
 
-        // Fuel integration — same formula as PROTOCOL §6 (155 cc/min, 4 cyl, 1 event).
-        let fuel_cc = self.inj_ms * (155.0 / 60000.0) * 4.0 * 1.0 * 0.5 * (self.rpm / 60.0) * dt;
-        self.fuel_l += fuel_cc as f64 / 1000.0;
-
         // --- emit frames ---------------------------------------------------
         let mut out = Vec::new();
 
         if self.ticks.is_multiple_of(8) {
             // periodically the RPM frame carries the full async block
-            // (battery/VF1/trip channels) per PROTOCOL §2.6
+            // (battery/VF1) per PROTOCOL §2.6
             let mut p = vec![69u8, Self::rpm_raw(self.rpm)];
             p.extend_from_slice(&self.async_fields());
             out.extend_from_slice(&encode_frame(&p));
@@ -123,12 +116,12 @@ impl MockAdapter {
         out.extend_from_slice(&encode_frame(&[76, Self::bs1_bits()]));
         out.extend_from_slice(&encode_frame(&[77, Self::bs2_bits(self.throttle_pct)]));
 
-        // scripted CEL episode every ~90 s: 3 s of live blips then one stored code
+        // Scripted CEL episode: standard-table 31, then early-table 12.
         if self.t >= self.cel_next {
             if self.t < self.cel_next + 3.0 {
-                out.extend_from_slice(&encode_frame(&[6, 31])); // live code 31
+                out.extend_from_slice(&encode_frame(&[6, 31]));
             } else {
-                out.extend_from_slice(&encode_frame(&[7, 100 + 31])); // stored code 31
+                out.extend_from_slice(&encode_frame(&[7, 100 + 12]));
                 self.cel_next += 90.0;
             }
         }
@@ -211,41 +204,12 @@ impl MockAdapter {
 
     /// Async block fields per PROTOCOL §2.6 — appended after payload[0..2] of a
     /// channel frame (they land at frame[4..]). 37 bytes.
-    pub(crate) fn async_fields(&self) -> Vec<u8> {
-        let mut p: Vec<u8> = Vec::new();
-        let word = |p: &mut Vec<u8>, v: u16| {
-            p.push((v >> 8) as u8);
-            p.push((v & 0xff) as u8);
-        };
-        // payload[2..=17] == frame[4..=19]
-        word(&mut p, 668); // 201 battery ADC (~13.2 V)
-        word(&mut p, 0xFFFF); // 205 TS
-        word(&mut p, 0xFFFF); // 206 TT
-        word(&mut p, 0xFFFF); // 207 VF2
-        word(&mut p, 0xFFFF); // 208 AB
-        p.push(0);
-        p.push(0); // 14/15 warning flag: none
-        word(&mut p, 512); // 209 VF1 ≈ 2.50 V
-        word(&mut p, 0xFFFF); // 210 TC
-        p.push(0xFF); // pad to payload[19]
-        // triplet 1 (payload[19], type 0 = TS)
-        p.push(0);
-        word(&mut p, (self.odo_km * 10.0).min(60000.0) as u16);
-        p.push(10);
-        word(&mut p, (self.fuel_l * 100.0).min(60000.0) as u16);
-        p.push(0xFF); // pad to payload[26]
-        // triplet 2 (payload[26], type 2 = VF2)
-        p.push(2);
-        word(&mut p, 2000);
-        p.push(10);
-        word(&mut p, 1800);
-        p.push(0xFF); // pad to payload[33]
-        // triplet 3 (payload[33], type 1 = TC)
-        p.push(1);
-        word(&mut p, 3000);
-        p.push(10);
-        word(&mut p, 2800);
-        p
+    pub(crate) fn async_fields(&self) -> [u8; 37] {
+        let mut block = [0xff; 37]; // unmodelled inputs and curve-channel slots: absent
+        block[0..2].copy_from_slice(&668_u16.to_be_bytes()); // battery ADC
+        block[10..12].fill(0); // warning off
+        block[12..14].copy_from_slice(&512_u16.to_be_bytes()); // VF1, 2.5 V
+        block
     }
 }
 
@@ -275,6 +239,18 @@ mod tests {
     }
 
     #[test]
+    fn async_block_only_reports_the_diagnostic_inputs_we_simulate() {
+        use crate::proto::{decode::parse_async_block, opcodes::GaugeCode};
+        let sim = MockAdapter::new(42);
+        let mut payload = vec![69, 80];
+        payload.extend_from_slice(&sim.async_fields());
+        let (fields, warning) = parse_async_block(&payload);
+        // §2.6 curve slots are TS/TC/VF2 diagnostics, not trip counters.
+        assert_eq!(fields, [(GaugeCode::Battery, 668), (GaugeCode::Vf1, 512)]);
+        assert_eq!(warning, 0);
+    }
+
+    #[test]
     fn engine_warms_and_drives() {
         let mut m = MockAdapter::new(7);
         let c0 = m.coolant_c;
@@ -288,8 +264,8 @@ mod tests {
         );
         assert!(m.coolant_c < 100.0);
         assert!(m.rpm > 600.0 && m.rpm < 7000.0, "rpm sane: {}", m.rpm);
-        assert!(m.odo_km > 0.0, "odometer should advance");
-        assert!(m.fuel_l > 0.0, "fuel should be consumed");
+        assert!(m.speed_kmh > 0.0, "vehicle should move");
+        assert!(m.inj_ms > 0.0, "injectors should pulse");
     }
 
     #[test]
@@ -300,17 +276,19 @@ mod tests {
         for _ in 0..2000 {
             p.push(&m.tick(0.05)); // 100 s
         }
-        let mut saw_live = false;
-        let mut saw_stored = false;
+        let mut saw_standard = false;
+        let mut saw_early = false;
         while let Some(f) = p.next_frame().expect("crc") {
             if f[0] == 6 {
-                saw_live = true;
+                assert_eq!(f, [6, 31]);
+                saw_standard = true;
             }
             if f[0] == 7 {
-                saw_stored = true;
+                assert_eq!(f, [7, 112], "expected early-table code 12");
+                saw_early = true;
             }
         }
-        assert!(saw_live, "expected live CEL blips");
-        assert!(saw_stored, "expected stored CEL frame");
+        assert!(saw_standard, "expected standard-table CEL frame");
+        assert!(saw_early, "expected early-table CEL frame");
     }
 }

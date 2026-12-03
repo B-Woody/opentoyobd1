@@ -10,12 +10,15 @@
 //! configurable (`connection.rfcomm_channel`) for adapters that differ.
 
 use std::io;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::thread;
 use std::time::Duration;
 
 use crate::mock::MockAdapter;
-use crate::proto::frame::encode_frame;
+use crate::proto::frame::{FrameParser, encode_frame};
+
+/// Backpressure the reader when the UI is busy, without dropping stream bytes.
+pub(crate) const EVENT_BATCH: usize = 64;
 
 /// Events emitted by a transport.
 #[derive(Debug, Clone)]
@@ -71,7 +74,7 @@ impl MockTransport {
 
 impl Transport for MockTransport {
     fn start(&mut self) -> io::Result<Receiver<TransportEvent>> {
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(EVENT_BATCH);
         let (cmd_tx, cmd_rx) = channel::<Vec<u8>>();
         self.cmd_tx = Some(cmd_tx);
         let seed = self.seed;
@@ -79,14 +82,24 @@ impl Transport for MockTransport {
 
         thread::spawn(move || {
             let mut mock = MockAdapter::new(seed);
+            let mut commands = FrameParser::new();
             let _ = tx.send(TransportEvent::Connected("MOCK-ADAPTER".into()));
             loop {
                 // answer any commands the app sent us
-                while let Ok(cmd) = cmd_rx.try_recv() {
-                    if let Some(reply) = mock_reply(&cmd)
-                        && tx.send(TransportEvent::Bytes(reply)).is_err()
-                    {
-                        return;
+                while let Ok(bytes) = cmd_rx.try_recv() {
+                    commands.push(&bytes);
+                    loop {
+                        match commands.next_frame() {
+                            Ok(Some(cmd)) => {
+                                if let Some(reply) = mock_reply(&cmd)
+                                    && tx.send(TransportEvent::Bytes(reply)).is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(_) => continue,
+                        }
                     }
                 }
                 let dt = interval.as_secs_f32();
@@ -116,21 +129,13 @@ impl Transport for MockTransport {
 
 /// Canned responses for commands sent to the simulator (PING/GETVCC/GETTMP/GETCFG).
 fn mock_reply(cmd: &[u8]) -> Option<Vec<u8>> {
-    let has = |needle: &[u8]| cmd.windows(needle.len()).any(|w| w == needle);
-    if has(b"PING") {
-        return Some(encode_frame(&[12, 0]));
+    match cmd {
+        b"PING" => Some(encode_frame(&[12, 0])),
+        b"GETVCC" => Some(encode_frame(&[15, 0x00, 0x00, 0x30, 0x68])), // millivolts
+        b"GETTMP" => Some(encode_frame(&[14, 0, 0, 0, 39])),            // 39 °C
+        b"GETCFG" => Some(encode_frame(&mock_config_payload())),
+        _ => None,
     }
-    if has(b"GETVCC") {
-        // supply voltage u32 BE; ~12.4 V in millivolts
-        return Some(encode_frame(&[15, 0x00, 0x00, 0x30, 0x68]));
-    }
-    if has(b"GETTMP") {
-        return Some(encode_frame(&[14, 0, 0, 0, 39])); // 39 °C
-    }
-    if has(b"GETCFG") {
-        return Some(encode_frame(&mock_config_payload()));
-    }
-    None
 }
 
 /// 59-byte config reply (opcode 4) with benign defaults — mirrors PROTOCOL §2.4.
@@ -166,6 +171,9 @@ impl MacAddr {
         }
         let mut b = [0u8; 6];
         for (i, p) in parts.iter().enumerate() {
+            if p.len() != 2 || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad MAC octet"));
+            }
             b[i] = u8::from_str_radix(p, 16)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad MAC octet"))?;
         }
@@ -230,7 +238,7 @@ impl RfcommTransport {
 
 impl Transport for RfcommTransport {
     fn start(&mut self) -> io::Result<Receiver<TransportEvent>> {
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(EVENT_BATCH);
         let raw = self
             .fd
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "not connected"))?;
@@ -309,7 +317,12 @@ impl Transport for RfcommTransport {
 impl Drop for RfcommTransport {
     fn drop(&mut self) {
         if let Some(fd) = self.fd.take() {
-            unsafe { libc::close(fd) };
+            // Closing this descriptor alone leaves the reader's duplicate alive
+            // and blocked in read() on an idle adapter, even after replacement.
+            unsafe {
+                libc::shutdown(fd, libc::SHUT_RDWR);
+                libc::close(fd);
+            }
         }
     }
 }
@@ -348,6 +361,82 @@ mod tests {
     use super::*;
     use crate::proto::frame::FrameParser;
 
+    use std::io::{Read, Write};
+    use std::os::{fd::IntoRawFd, unix::net::UnixStream};
+
+    fn socket_fixture() -> (RfcommTransport, UnixStream) {
+        let (socket, peer) = UnixStream::pair().unwrap();
+        (
+            RfcommTransport {
+                mac: "local fixture".into(),
+                fd: Some(socket.into_raw_fd()),
+            },
+            peer,
+        )
+    }
+
+    #[test]
+    fn native_reader_delivers_complete_stream_before_peer_eof() {
+        let (mut transport, mut peer) = socket_fixture();
+        let events = transport.start().unwrap();
+        assert!(matches!(
+            events.recv().unwrap(),
+            TransportEvent::Connected(_)
+        ));
+        let wire = [encode_frame(&[73, 20]), encode_frame(&[73, 30])].concat();
+        for bytes in wire.chunks(3) {
+            peer.write_all(bytes).unwrap();
+        }
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut received = Vec::new();
+        loop {
+            match events.recv_timeout(Duration::from_secs(2)).unwrap() {
+                TransportEvent::Bytes(bytes) => received.extend(bytes),
+                TransportEvent::Disconnected(reason) => {
+                    assert_eq!(reason, "EOF");
+                    break;
+                }
+                TransportEvent::Connected(_) => panic!("duplicate Connected event"),
+            }
+        }
+        assert_eq!(received, wire);
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn dropping_transport_shuts_down_idle_reader() {
+        let (mut transport, mut peer) = socket_fixture();
+        let events = transport.start().unwrap();
+        assert!(matches!(
+            events.recv().unwrap(),
+            TransportEvent::Connected(_)
+        ));
+        drop(transport);
+
+        // EOF must not depend on the peer sending more bytes to wake the reader.
+        peer.set_nonblocking(true).unwrap();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)),
+            Ok(TransportEvent::Disconnected(_))
+        ));
+    }
+
+    #[test]
+    fn mac_octets_are_exactly_two_hex_digits() {
+        for invalid in [
+            "0:11:22:33:44:55",
+            "000:11:22:33:44:55",
+            "+A:11:22:33:44:55",
+        ] {
+            assert!(MacAddr::parse(invalid).is_err(), "accepted {invalid}");
+        }
+        assert!(MacAddr::parse("aA:bB:cC:Dd:Ee:Ff").is_ok());
+    }
+
     #[test]
     fn mac_parsing_and_bdaddr_reversal() {
         let m = MacAddr::parse("00:1A:7D:DA:71:13").unwrap();
@@ -369,50 +458,59 @@ mod tests {
     }
 
     #[test]
-    fn mock_transport_end_to_end() {
-        let mut t = MockTransport::with_interval(99, Duration::from_millis(15));
-        let rx = t.start().unwrap();
-        let mut parser = FrameParser::new();
+    fn mock_replies_to_valid_frames_independently_of_send_boundaries() {
+        let mut t = MockTransport::with_interval(42, Duration::from_millis(10));
+        let events = t.start().unwrap();
+        let ping = encode_frame(b"PING");
+        t.send(&ping[..4]).unwrap();
+        t.send(&ping[4..]).unwrap();
+        t.send(&[encode_frame(b"GETTMP"), encode_frame(b"GETVCC")].concat())
+            .unwrap();
+        t.send(&encode_frame(b"not-PING")).unwrap();
+        let mut corrupt = ping;
+        *corrupt.last_mut().unwrap() ^= 1;
+        t.send(&corrupt).unwrap();
+        t.send(&encode_frame(b"GETCFG")).unwrap(); // End marker in the same queue.
 
-        // collect some streamed frames + the Connected event
-        let mut connected = false;
-        let deadline = std::time::Instant::now() + Duration::from_millis(400);
-        while std::time::Instant::now() < deadline {
-            match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(TransportEvent::Connected(n)) => {
-                    assert_eq!(n, "MOCK-ADAPTER");
-                    connected = true;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut parser = FrameParser::new();
+        let mut replies = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "end marker not received");
+            if let TransportEvent::Bytes(bytes) = events.recv_timeout(remaining).unwrap() {
+                parser.push(&bytes);
+                while let Some(payload) = parser.next_frame().unwrap() {
+                    match payload[0] {
+                        4 => {
+                            assert_eq!(replies, [12, 14, 15]);
+                            return;
+                        }
+                        op @ (12 | 14 | 15) => replies.push(op),
+                        _ => {}
+                    }
                 }
-                Ok(TransportEvent::Bytes(b)) => parser.push(&b),
-                Ok(_) => {}
-                Err(_) => break,
             }
         }
-        assert!(connected, "should get Connected event");
+    }
+
+    #[test]
+    fn mock_connects_then_streams_valid_frames() {
+        let mut t = MockTransport::new(99);
+        let rx = t.start().unwrap();
+        let timeout = Duration::from_secs(2);
+        assert!(
+            matches!(rx.recv_timeout(timeout).unwrap(), TransportEvent::Connected(name) if name == t.name())
+        );
+        let TransportEvent::Bytes(bytes) = rx.recv_timeout(timeout).unwrap() else {
+            panic!("expected streamed telemetry");
+        };
+        let mut parser = FrameParser::new();
+        parser.push(&bytes);
         let mut frames = 0;
-        while let Some(_payload) = parser.next_frame().expect("crc") {
+        while parser.next_frame().expect("crc").is_some() {
             frames += 1;
         }
         assert!(frames > 5, "expected streamed frames, got {frames}");
-
-        // PING → expect a PING ACK (opcode 12)
-        t.send(&encode_frame(b"PING")).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_millis(500);
-        let mut got_ping_ack = false;
-        while std::time::Instant::now() < deadline {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(TransportEvent::Bytes(b)) => {
-                    parser.push(&b);
-                    while let Some(payload) = parser.next_frame().expect("crc") {
-                        if payload[0] == 12 {
-                            got_ping_ack = true;
-                        }
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-        assert!(got_ping_ack, "PING should be acknowledged");
     }
 }

@@ -6,8 +6,11 @@ Joins: X/M.java (field -> numeric id) + zfapps/toyobd1/R.java (id -> real name)
 """
 import re, sys, xml.etree.ElementTree as ET
 
-SRC = "/opt/data/projects/toyobd1-tui/decompiled/sources"
-RES = "/opt/data/projects/toyobd1-tui/decompiled/resources/res/values/strings.xml"
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parents[2] / "decompiled"
+SRC = BASE / "sources"
+RES = BASE / "resources/res/values/strings.xml"
 
 # 1. X/M.java field -> id
 m_ids = {}

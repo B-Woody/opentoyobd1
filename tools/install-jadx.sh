@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install Temurin JRE + jadx into ./tools — no root required.
 set -euo pipefail
-TOOLS=/opt/data/projects/toyobd1-tui/tools
+TOOLS="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 mkdir -p "$TOOLS"
 cd "$TOOLS"
 

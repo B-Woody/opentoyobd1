@@ -11,5 +11,9 @@
 /apk/
 /decompiled/
 
-# Logs & scratch
+# Local recordings, caches and scratch files
+/logs/
+OBD1_*.csv
+__pycache__/
+*.py[cod]
 *.log

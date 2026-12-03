@@ -16,9 +16,9 @@ pub enum Decoded {
         fields: Vec<(GaugeCode, u16)>,
         warning: u8,
     },
-    /// CEL fault code (opcodes 6/7). `stored` = came from long-term memory.
+    /// CEL fault code (opcodes 6/7); the flag selects the early code table, not fault age.
     Cel {
-        stored: bool,
+        early: bool,
         code: u8,
     },
     /// Config reply (opcode 4) — raw config bytes (see PROTOCOL §2.4).
@@ -73,25 +73,16 @@ pub fn parse_async_block(payload: &[u8]) -> (Vec<(GaugeCode, u16)>, u8) {
     push(GaugeCode::Tc, 16);
 
     // warning flag (frame[14], frame[15] = payload[12], payload[13]) — two bytes
-    let mut warning = 0u8;
-    let (w_hi, w_lo) = (
-        payload.get(12).copied().unwrap_or(0xFF),
-        payload.get(13).copied().unwrap_or(0xFF),
-    );
-    if (w_hi, w_lo) != (0xFF, 0xFF) {
-        warning = if w_hi != 0 {
-            1
-        } else if w_lo != 0 {
-            2
-        } else {
-            0
-        };
-    }
+    let warning = match payload.get(12..14) {
+        None | Some([0xff, 0xff] | [0, 0]) => 0,
+        Some([0, _]) => 2,
+        Some(_) => 1,
+    };
 
     // curve-channel triplets at payload[19], [26], [33]:
     //   [type][A_hi][A_lo][div][C_hi][C_lo] + 1 pad byte
     for off in [19usize, 26, 33] {
-        if off + 5 >= payload.len() {
+        if off + 5 >= payload.len() || get(off + 1) == 0xffff {
             continue;
         }
         let code = match payload[off] {
@@ -114,44 +105,35 @@ pub fn decode_payload(payload: &[u8]) -> Decoded {
     let Some(&op) = payload.first() else {
         return Decoded::Unknown(0);
     };
-    let val = |i: usize| payload.get(i).copied().unwrap_or(0);
-    match Opcode::from_byte(op) {
-        Opcode::PingAck => Decoded::PingAck,
-        Opcode::CelAsync => Decoded::Cel {
-            stored: op == 7,
-            code: val(1),
-        },
-        Opcode::DevConfig => Decoded::Config(payload[1..].to_vec()),
-        Opcode::GetTemp => Decoded::DeviceTemp(val(4)),
-        Opcode::GetVcc => Decoded::Vcc(
-            ((val(1) as u32) << 24)
-                | ((val(2) as u32) << 16)
-                | ((val(3) as u32) << 8)
-                | val(4) as u32,
-        ),
-        Opcode::FanData => Decoded::FanData(payload[1..].to_vec()),
-        Opcode::Empty => {
+    match (Opcode::from_byte(op), &payload[1..]) {
+        (Opcode::PingAck, _) => Decoded::PingAck,
+        (Opcode::CelAsync, &[raw, ..]) => {
+            // Either opcode uses the same discriminator (X/C0073k.java:68–109).
+            let early = raw >= 100;
+            Decoded::Cel {
+                early,
+                code: if early { raw - 100 } else { raw },
+            }
+        }
+        (Opcode::DevConfig, args) => Decoded::Config(args.to_vec()),
+        (Opcode::GetTemp, &[_, _, _, temp, ..]) => Decoded::DeviceTemp(temp),
+        (Opcode::GetVcc, &[a, b, c, d, ..]) => Decoded::Vcc(u32::from_be_bytes([a, b, c, d])),
+        (Opcode::FanData, args) => Decoded::FanData(args.to_vec()),
+        (Opcode::Empty, _) => {
             let (fields, warning) = parse_async_block(payload);
             Decoded::Empty { fields, warning }
         }
-        _ => {
-            if let Some(code) = Opcode::from_byte(op).single_value_gauge() {
-                let (fields, warning) = parse_async_block(payload);
-                Decoded::Gauge {
-                    code,
-                    raw: val(1),
-                    fields,
-                    warning,
-                }
-            } else if matches!(op, 8..=11 | 13 | 32 | 34 | 35) {
-                Decoded::Ack {
-                    opcode: op,
-                    value: val(1),
-                }
-            } else {
-                Decoded::Unknown(op)
+        (Opcode::Ack(_) | Opcode::StatsFrame, &[value, ..]) => Decoded::Ack { opcode: op, value },
+        (kind, &[raw, ..]) if let Some(code) = kind.single_value_gauge() => {
+            let (fields, warning) = parse_async_block(payload);
+            Decoded::Gauge {
+                code,
+                raw,
+                fields,
+                warning,
             }
         }
+        _ => Decoded::Unknown(op),
     }
 }
 
@@ -197,17 +179,16 @@ mod tests {
         assert_eq!(
             decode_payload(&[6, 31]),
             Decoded::Cel {
-                stored: false,
+                early: false,
                 code: 31
             }
         );
-        assert_eq!(
-            decode_payload(&[7, 131]),
-            Decoded::Cel {
-                stored: true,
-                code: 131
+        // X/C0073k.java:68–109: either opcode can carry either code set.
+        for op in [6, 7] {
+            for (raw, early, code) in [(12, false, 12), (112, true, 12), (101, true, 1)] {
+                assert_eq!(decode_payload(&[op, raw]), Decoded::Cel { early, code });
             }
-        );
+        }
     }
 
     #[test]
@@ -227,6 +208,32 @@ mod tests {
                 value: 5
             }
         );
+    }
+
+    #[test]
+    fn incomplete_payloads_do_not_invent_readings() {
+        for op in [6u8, 7, 8, 13, 14, 15, 65, 69, 77] {
+            assert_eq!(decode_payload(&[op]), Decoded::Unknown(op));
+        }
+        assert_eq!(decode_payload(&[15, 1, 2, 3]), Decoded::Unknown(15));
+        let mut partial = vec![0xff; 13];
+        partial[12] = 0;
+        assert_eq!(
+            parse_async_block(&partial).1,
+            0,
+            "missing second warning byte"
+        );
+    }
+
+    #[test]
+    fn absent_curve_slot_cannot_overwrite_a_real_adc_value() {
+        let mut p = [0xff; 25];
+        p[4..6].copy_from_slice(&512_u16.to_be_bytes()); // fixed TS value
+        p[19] = 0; // TS curve slot; A is 0xffff (absent), C contains old data
+        p[23..25].copy_from_slice(&128_u16.to_be_bytes());
+        assert_eq!(parse_async_block(&p).0, vec![(GaugeCode::Ts, 512)]);
+        p[20..22].copy_from_slice(&1_u16.to_be_bytes());
+        assert_eq!(parse_async_block(&p).0.last(), Some(&(GaugeCode::Ts, 128)));
     }
 
     #[test]

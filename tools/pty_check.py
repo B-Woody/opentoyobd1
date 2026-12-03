@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Headless PTY smoke test for toyobd1-tui.
+"""Exercise OpenTOYOBD1 in a real terminal, quit with q, and require a clean exit.
 
-Runs the TUI under a pseudo-terminal for a few seconds, captures the render
-stream, and fails if the app panics or produces almost nothing.
+Usage: python3 tools/pty_check.py [binary [args...]]
+Adjust PTY_CHECK_COLS, PTY_CHECK_ROWS or PTY_CHECK_SECS for compact/quick runs.
 """
+import errno
 import fcntl
 import os
 import pty
@@ -14,51 +15,64 @@ import sys
 import termios
 import time
 
-cmd = sys.argv[1:] or ["./target/debug/toyobd1-tui", "--mock"]
-duration = float(os.environ.get("PTY_CHECK_SECS", "6"))
-cols = int(os.environ.get("PTY_CHECK_COLS", "120"))
-rows = int(os.environ.get("PTY_CHECK_ROWS", "40"))
 
-pid, fd = pty.fork()
-if pid == 0:  # child
-    os.environ.setdefault("TERM", "xterm-256color")
+def check(cmd, rows, cols, duration):
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            # Set before exec so even the very first draw sees the intended size.
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            os.environ.setdefault("TERM", "xterm-256color")
+            os.execvp(cmd[0], cmd)
+        except OSError as exc:
+            os.write(2, f"exec failed: {exc}\n".encode())
+            os._exit(127)
+
+    buf = bytearray()
+    quit_at = time.monotonic() + duration
+    deadline = quit_at + 3
+    sent_quit = eof = False
+    status = None
     try:
-        os.execvp(cmd[0], cmd)
-    except Exception as e:  # noqa: BLE001
-        os.write(2, f"exec failed: {e}\n".encode())
-        os._exit(127)
+        while time.monotonic() < deadline:
+            if status is not None and eof:
+                break
+            if status is None and not sent_quit and not eof and time.monotonic() >= quit_at:
+                os.write(fd, b"q")
+                sent_quit = True
+            if not eof and select.select([fd], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:  # Linux PTY EOF
+                        raise
+                    chunk = b""
+                buf.extend(chunk)
+                eof = not chunk
+            elif eof and status is None:
+                time.sleep(0.01)
+            if status is None:
+                done, st = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    status = st
+    finally:
+        if status is None:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            _, status = os.waitpid(pid, 0)
+        os.close(fd)
 
-# give the pty a sane window size (fresh ptys are 0x0 — nothing renders)
-fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    code = os.waitstatus_to_exitcode(status)
+    markers = (b"OpenTOYOBD1", b"\x1b[?1049h", b"\x1b[?1049l")
+    missing = [repr(m) for m in markers if m not in buf]
+    print(f"{cols}x{rows}: {len(buf)} bytes; sent q={sent_quit}; exit={code}; missing={missing}")
+    return sent_quit and code == 0 and not missing and b"panicked at" not in buf
 
-buf = b""
-start = time.time()
-while time.time() - start < duration:
-    r, _, _ = select.select([fd], [], [], 0.2)
-    if not r:
-        continue
-    try:
-        chunk = os.read(fd, 65536)
-    except OSError:
-        break
-    if not chunk:
-        break
-    buf += chunk
 
-try:
-    os.kill(pid, signal.SIGKILL)
-except ProcessLookupError:
-    pass
-try:
-    os.waitpid(pid, os.WNOHANG)
-except ChildProcessError:
-    pass
-
-text = buf.decode("utf-8", "replace")
-panicked = "panic" in text.lower()
-print(f"captured {len(buf)} bytes")
-print("PANIC FOUND" if panicked else "no panic")
-for marker in ("TOYOBD1-TUI", "Dashboard", "RPM", "km/h", "moon-buggy"):
-    print(f"  contains {marker!r}: {marker in text}")
-
-sys.exit(1 if panicked or len(buf) < 500 else 0)
+if __name__ == "__main__":
+    ok = check(sys.argv[1:] or ["./target/debug/toyobd1-tui", "--mock"],
+               int(os.environ.get("PTY_CHECK_ROWS", 40)), int(os.environ.get("PTY_CHECK_COLS", 120)),
+               float(os.environ.get("PTY_CHECK_SECS", 3)))
+    sys.exit(0 if ok else 1)

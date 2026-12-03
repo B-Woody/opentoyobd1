@@ -12,9 +12,10 @@ mod proto;
 mod transport;
 mod ui;
 
+use anyhow::Context;
 use clap::Parser;
-use config::Config;
-use std::sync::mpsc::Receiver;
+use config::{Config, Protocol};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use app::{App, ConnState};
@@ -53,7 +54,7 @@ fn main() -> anyhow::Result<()> {
 
     let mut cfg = match &cli.config {
         Some(p) => Config::load_from(p)?,
-        None => Config::load().unwrap_or_default(),
+        None => Config::load()?,
     };
     if let Some(mac) = cli.mac.clone() {
         cfg.connection.device_mac = Some(mac);
@@ -64,147 +65,206 @@ fn main() -> anyhow::Result<()> {
     if let Some(d) = cli.log_dir.clone() {
         cfg.logging.directory = d;
     }
+    if !cli.mock {
+        check_real_protocol(cfg.connection.protocol)?;
+    }
 
     let mut app = App::new(cfg, cli.mock);
     let mut ui = ui::UiState::new();
-    let mut transport: Option<Box<dyn Transport>> = None;
-    let mut events: Option<Receiver<TransportEvent>> = None;
+    let mut link = Link::default();
 
     if cli.mock {
-        start_mock(&mut app, &mut transport, &mut events, cli.seed);
+        link.start_mock(&mut app, cli.seed);
     } else if let Some(mac) = app.cfg.connection.device_mac.clone() {
-        start_real(&mut app, &mut transport, &mut events, &mac);
+        link.start_real(&mut app, &mac, RfcommTransport::connect);
     } else {
         app.status = "no adapter configured — press s to scan, or M for mock mode".into();
     }
 
     let mut terminal = ratatui::init();
-    let result = run(
-        &mut terminal,
-        &mut app,
-        &mut ui,
-        &mut transport,
-        &mut events,
-        cli.seed,
-    );
+    let result = run(&mut terminal, &mut app, &mut ui, &mut link, cli.seed);
     ratatui::restore();
-    result
+    // Try to finish the CSV even when terminal drawing/input returned an error.
+    let log_result = app.stop_logging().context("could not finish CSV recording");
+    result.and(log_result)
 }
 
-fn start_mock(
-    app: &mut App,
-    transport: &mut Option<Box<dyn Transport>>,
-    events: &mut Option<Receiver<TransportEvent>>,
-    seed: u64,
-) {
-    let mut t = MockTransport::new(seed);
-    let name = t.name();
-    app.conn = ConnState::Connecting;
-    match t.start() {
-        Ok(rx) => {
-            *events = Some(rx);
-            *transport = Some(Box::new(t));
-            app.mock = true;
-            app.device_name = name;
-            app.status = "mock adapter started — buckle up".into();
+/// Keep the writer and event receiver together: queued events belong to exactly
+/// one socket. Keep the selected address independently of the UI's device label.
+#[derive(Default)]
+struct Link {
+    live: Option<(Box<dyn Transport>, Receiver<TransportEvent>)>,
+    target: Option<String>,
+    attempts: u8,
+    retry_at: Option<Instant>,
+}
+
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+
+impl Link {
+    fn replace_source(&mut self, app: &mut App) {
+        if self.live.take().is_some() {
+            app.on_transport(TransportEvent::Disconnected("source changed".into()));
         }
-        Err(e) => {
-            app.conn = ConnState::Disconnected;
-            app.status = format!("mock start failed: {e}");
+        *self = Self::default();
+    }
+
+    fn attach(&mut self, mut t: impl Transport + 'static) -> std::io::Result<()> {
+        let events = t.start()?;
+        self.live = Some((Box::new(t), events));
+        Ok(())
+    }
+
+    fn start_mock(&mut self, app: &mut App, seed: u64) {
+        self.replace_source(app);
+        let t = MockTransport::new(seed);
+        app.mock = true;
+        app.device_name = t.name();
+        app.conn = ConnState::Connecting;
+        match self.attach(t) {
+            Ok(()) => app.status = "mock adapter started — buckle up".into(),
+            Err(e) => app.on_transport(TransportEvent::Disconnected(format!("mock start: {e}"))),
         }
     }
-}
 
-fn start_real(
-    app: &mut App,
-    transport: &mut Option<Box<dyn Transport>>,
-    events: &mut Option<Receiver<TransportEvent>>,
-    mac: &str,
-) {
-    let ch = app.cfg.connection.rfcomm_channel;
-    app.conn = ConnState::Connecting;
-    match RfcommTransport::connect(mac, ch) {
-        Ok(mut t) => {
-            let name = t.name();
-            match t.start() {
-                Ok(rx) => {
-                    *events = Some(rx);
-                    *transport = Some(Box::new(t));
-                    app.mock = false;
-                    app.device_name = name;
-                    app.status = format!("connecting to {mac}…");
+    fn start_real<T: Transport + 'static>(
+        &mut self,
+        app: &mut App,
+        mac: &str,
+        connect: impl FnOnce(&str, u8) -> std::io::Result<T>,
+    ) {
+        self.replace_source(app);
+        app.mock = false;
+        app.device_name = mac.to_owned();
+        app.conn = ConnState::Connecting;
+        if let Err(e) = check_real_protocol(app.cfg.connection.protocol) {
+            app.on_transport(TransportEvent::Disconnected(e.to_string()));
+            return;
+        }
+        // Remember the chosen address before the first attempt, even if it fails.
+        self.target = Some(mac.to_owned());
+        self.open_real(app, connect);
+    }
+
+    fn open_real<T: Transport + 'static>(
+        &mut self,
+        app: &mut App,
+        connect: impl FnOnce(&str, u8) -> std::io::Result<T>,
+    ) {
+        let Some(mac) = self.target.as_deref() else {
+            return;
+        };
+        let result = connect(mac, app.cfg.connection.rfcomm_channel);
+        let status = match app.conn {
+            ConnState::Reconnecting(n) => format!(
+                "reconnect {mac} ({n}/{})",
+                app.cfg.connection.reconnect_attempts
+            ),
+            _ => format!("connect {mac}"),
+        };
+        match result.and_then(|t| self.attach(t)) {
+            Ok(()) => app.status = format!("{status}…"),
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::InvalidInput {
+                    self.target = None; // A malformed address won't improve with retries.
                 }
-                Err(e) => {
-                    app.conn = ConnState::Disconnected;
-                    app.status = format!("start {mac}: {e}");
-                }
+                app.on_transport(TransportEvent::Disconnected(format!("{status}: {e}")));
             }
         }
-        Err(e) => {
-            app.conn = ConnState::Disconnected;
-            app.status = format!("connect {mac}: {e}");
+    }
+
+    fn drain_events(&mut self, app: &mut App) {
+        // One batch per UI iteration; a busy reader must not starve input.
+        for _ in 0..transport::EVENT_BATCH {
+            let Some((_, rx)) = &self.live else { break };
+            let ev = match rx.try_recv() {
+                Ok(ev) => ev,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    TransportEvent::Disconnected("reader stopped".into())
+                }
+            };
+            if matches!(ev, TransportEvent::Disconnected(_)) {
+                self.live = None;
+            }
+            app.on_transport(ev);
+        }
+    }
+
+    fn maybe_reconnect<T: Transport + 'static>(
+        &mut self,
+        app: &mut App,
+        now: Instant,
+        connect: impl FnOnce(&str, u8) -> std::io::Result<T>,
+    ) {
+        if app.conn == ConnState::Connected {
+            self.attempts = 0;
+            self.retry_at = None;
+            return;
+        }
+        if self.target.is_none()
+            || app.conn != ConnState::Disconnected
+            || !app.cfg.connection.auto_reconnect
+            || self.attempts >= app.cfg.connection.reconnect_attempts
+        {
+            return;
+        }
+        if now < *self.retry_at.get_or_insert(now + RETRY_DELAY) {
+            return;
+        }
+        self.attempts += 1;
+        self.retry_at = None;
+        app.conn = ConnState::Reconnecting(self.attempts);
+        self.open_real(app, connect);
+    }
+
+    fn send_ping(&mut self, app: &mut App) {
+        if let Some(ping) = app.take_ping()
+            && let Some((t, _)) = self.live.as_mut()
+            && let Err(e) = t.send(&ping)
+        {
+            self.live = None;
+            app.on_transport(TransportEvent::Disconnected(format!("PING: {e}")));
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn check_real_protocol(protocol: Protocol) -> std::io::Result<()> {
+    let unsupported = match protocol {
+        Protocol::Auto | Protocol::Native => return Ok(()),
+        Protocol::Elm327 => "elm327",
+        Protocol::Type1 => "type1",
+    };
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!(
+            "connection.protocol = {unsupported} is not supported; this client reads native framed adapters only"
+        ),
+    ))
+}
+
 fn run(
     terminal: &mut ratatui::DefaultTerminal,
     app: &mut App,
     ui: &mut ui::UiState,
-    transport: &mut Option<Box<dyn Transport>>,
-    events: &mut Option<Receiver<TransportEvent>>,
+    link: &mut Link,
     seed: u64,
 ) -> anyhow::Result<()> {
     let mut last = Instant::now();
     let mut overheat_latch = false;
-    let mut reconnect_attempts: u8 = 0;
-    let mut last_reconnect = Instant::now()
-        .checked_sub(Duration::from_secs(60))
-        .unwrap_or_else(Instant::now);
 
     loop {
-        // 1. transport events → app
-        if let Some(rx) = events.as_ref() {
-            while let Ok(ev) = rx.try_recv() {
-                app.on_transport(ev);
-            }
-        }
-
-        // 1b. auto-reconnect for real transports
-        if app.conn == ConnState::Connected {
-            reconnect_attempts = 0;
-        } else if !app.mock
-            && app.cfg.connection.auto_reconnect
-            && app.conn == ConnState::Disconnected
-            && !app.device_name.is_empty()
-            && reconnect_attempts < app.cfg.connection.reconnect_attempts
-            && last_reconnect.elapsed() > Duration::from_secs(3)
-        {
-            reconnect_attempts += 1;
-            last_reconnect = Instant::now();
-            app.conn = ConnState::Reconnecting(reconnect_attempts);
-            app.status = format!(
-                "reconnecting… ({}/{})",
-                reconnect_attempts, app.cfg.connection.reconnect_attempts
-            );
-            let mac = app.device_name.clone();
-            start_real(app, transport, events, &mac);
-        }
-
-        // 2. tick
         let now = Instant::now();
-        let dt = (now - last).as_secs_f64().clamp(0.001, 1.0);
+        // Age cached gauges before accepting this turn's samples. A real pause
+        // must remain a gap for trip, logging, warnings and reconnect timers.
+        app.tick(now.duration_since(last).as_secs_f64());
         last = now;
-        app.tick(dt);
+        link.drain_events(app);
+        link.maybe_reconnect(app, now, RfcommTransport::connect);
         ui.flash = ui.flash.wrapping_add(1);
 
         // 3. keep-alive ping
-        if let Some(ping) = app.take_ping()
-            && let Some(t) = transport.as_mut()
-        {
-            let _ = t.send(&ping);
-        }
+        link.send_ping(app);
 
         // 4. terminal bell on overheat crossing (plus visual flash in header)
         let crit = app
@@ -288,18 +348,178 @@ fn run(
                     ui.popup = Some(ui::Popup::Scanner);
                 }
                 ui::Action::StartMock => {
-                    start_mock(app, transport, events, seed);
+                    link.start_mock(app, seed);
                 }
                 ui::Action::Connect(mac) => {
-                    start_real(app, transport, events, &mac);
+                    link.start_real(app, &mac, RfcommTransport::connect);
                 }
                 ui::Action::None => {}
             }
         }
     }
 
-    if app.logger.is_some() {
-        let _ = app.stop_logging();
-    }
     Ok(())
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    use std::{io, sync::mpsc};
+
+    struct Fixture(Option<Receiver<TransportEvent>>);
+
+    impl Transport for Fixture {
+        fn start(&mut self) -> io::Result<Receiver<TransportEvent>> {
+            Ok(self.0.take().unwrap())
+        }
+        fn name(&self) -> String {
+            "label, not address".into()
+        }
+        fn send(&mut self, _: &[u8]) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    fn connected_fixture() -> (App, Link, mpsc::Sender<TransportEvent>) {
+        let mut app = App::new(Config::default(), false);
+        let mut link = Link::default();
+        let (tx, rx) = mpsc::channel();
+        let t = Fixture(Some(rx));
+        tx.send(TransportEvent::Connected(t.name())).unwrap();
+        link.start_real(&mut app, "selected address", |_, _| Ok(t));
+        link.drain_events(&mut app);
+        assert_eq!(app.conn, ConnState::Connected);
+        (app, link, tx)
+    }
+
+    #[test]
+    fn first_connect_failure_retries_selected_address_with_delay_and_budget() {
+        let mut app = App::new(Config::default(), false);
+        app.cfg.connection.reconnect_attempts = 2;
+        app.cfg.connection.rfcomm_channel = 7;
+        let mut link = Link::default();
+        let mut calls = Vec::new();
+        let mut offline = |mac: &str, channel| -> io::Result<Fixture> {
+            calls.push((mac.to_owned(), channel));
+            Err(io::ErrorKind::ConnectionRefused.into())
+        };
+        link.start_real(&mut app, "selected address", &mut offline);
+        assert_eq!(app.conn, ConnState::Disconnected);
+        app.device_name = "unrelated display name".into();
+        let mut now = Instant::now();
+        app.cfg.connection.auto_reconnect = false;
+        link.maybe_reconnect(&mut app, now, &mut offline);
+        now += RETRY_DELAY;
+        link.maybe_reconnect(&mut app, now, &mut offline);
+        assert_eq!(link.attempts, 0);
+        app.cfg.connection.auto_reconnect = true;
+        for attempt in 1..=2 {
+            link.maybe_reconnect(&mut app, now, &mut offline);
+            link.maybe_reconnect(
+                &mut app,
+                now + RETRY_DELAY - Duration::from_millis(1),
+                &mut offline,
+            );
+            assert_eq!(link.attempts, attempt - 1);
+            now += RETRY_DELAY;
+            link.maybe_reconnect(&mut app, now, &mut offline);
+            assert_eq!(link.attempts, attempt);
+            assert!(
+                app.status.contains(&format!("{attempt}/2")),
+                "{}",
+                app.status
+            );
+        }
+        link.maybe_reconnect(&mut app, now + RETRY_DELAY * 2, &mut offline);
+        assert_eq!(calls, vec![("selected address".to_owned(), 7); 3]);
+        link.start_mock(&mut app, 1);
+        assert!(link.target.is_none());
+        assert_eq!(link.attempts, 0);
+    }
+
+    #[test]
+    fn stream_burst_yields_to_ui_without_losing_frames() {
+        let (mut app, mut link, tx) = connected_fixture();
+        let burst = 256;
+        for _ in 0..burst {
+            tx.send(TransportEvent::Bytes(proto::frame::encode_frame(&[12, 0])))
+                .unwrap();
+        }
+        link.drain_events(&mut app);
+        assert!(
+            (1..burst).contains(&app.telemetry.frames_seen),
+            "one UI tick drained the entire burst"
+        );
+        for _ in 0..burst {
+            if app.telemetry.frames_seen == burst {
+                break;
+            }
+            link.drain_events(&mut app);
+        }
+        assert_eq!(app.telemetry.frames_seen, burst);
+    }
+
+    #[test]
+    fn reader_exit_without_event_retires_link() {
+        let (mut app, mut link, tx) = connected_fixture();
+        drop(tx);
+        link.drain_events(&mut app);
+        assert_eq!(app.conn, ConnState::Disconnected);
+        assert!(link.live.is_none());
+        assert_eq!(link.target.as_deref(), Some("selected address"));
+    }
+
+    #[test]
+    fn disconnect_event_is_terminal_even_with_queued_bytes() {
+        let (mut app, mut link, tx) = connected_fixture();
+        tx.send(TransportEvent::Disconnected("EOF".into())).unwrap();
+        tx.send(TransportEvent::Bytes(proto::frame::encode_frame(&[12, 0])))
+            .unwrap();
+        link.drain_events(&mut app);
+        assert!(link.live.is_none());
+        assert_eq!(app.telemetry.frames_seen, 0);
+        assert!(app.status.contains("EOF"));
+    }
+
+    #[test]
+    fn failed_keepalive_retires_link_without_waiting_for_reader() {
+        let (mut app, mut link, _tx) = connected_fixture();
+        app.tick(app.cfg.connection.ping_interval_s as f64);
+        link.send_ping(&mut app);
+        assert_eq!(app.conn, ConnState::Disconnected);
+        assert!(link.live.is_none());
+        assert!(app.status.contains("PING"));
+    }
+
+    #[test]
+    fn failed_switch_retires_previous_source() {
+        let mut app = App::new(Config::default(), true);
+        let mut link = Link::default();
+        link.start_mock(&mut app, 42);
+        assert!(link.live.is_some());
+
+        // Rejection during address parsing: never opens a Bluetooth socket.
+        link.start_real(&mut app, "not-a-MAC", RfcommTransport::connect);
+        assert!(link.live.is_none(), "previous adapter is still live");
+        assert!(!app.mock);
+        assert_eq!(app.conn, ConnState::Disconnected);
+        assert_eq!(app.device_name, "not-a-MAC");
+    }
+
+    #[test]
+    fn unsupported_real_protocol_is_reported_before_socket_setup() {
+        for protocol in [Protocol::Elm327, Protocol::Type1] {
+            let mut cfg = Config::default();
+            cfg.connection.protocol = protocol;
+            let mut app = App::new(cfg, false);
+            let mut link = Link::default();
+            link.start_real::<RfcommTransport>(&mut app, "fixture", |_, _| {
+                panic!("opened unsupported transport")
+            });
+            assert_eq!(app.conn, ConnState::Disconnected);
+            assert!(app.status.contains("not supported"), "{}", app.status);
+            assert!(link.live.is_none() && link.target.is_none());
+        }
+    }
 }

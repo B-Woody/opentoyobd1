@@ -17,8 +17,8 @@
 
 use crc32fast::Hasher;
 
-/// Upper bound on a frame (the app allocates a 2048-byte buffer).
-pub const MAX_FRAME: usize = 2048;
+/// On-wire limit: LEN is a single byte, including the header and CRC.
+pub const MAX_FRAME: usize = u8::MAX as usize;
 
 /// Compute the IEEE CRC-32 used by the protocol.
 pub fn crc32(data: &[u8]) -> u32 {
@@ -28,7 +28,15 @@ pub fn crc32(data: &[u8]) -> u32 {
 }
 
 /// Encode a payload (opcode + args, or raw command bytes) into a wire frame.
+///
+/// # Panics
+/// If the payload exceeds the 249 bytes representable in one frame. Callers
+/// construct these payloads internally; never silently truncate the header.
 pub fn encode_frame(payload: &[u8]) -> Vec<u8> {
+    assert!(
+        payload.len() <= MAX_FRAME - 6,
+        "payload exceeds one-byte frame length"
+    );
     let total = payload.len() + 6;
     let mut buf = Vec::with_capacity(total);
     buf.push(total as u8);
@@ -57,14 +65,21 @@ pub enum FrameError {
 #[derive(Default)]
 pub struct FrameParser {
     buf: Vec<u8>,
+    head: usize,
 }
 
 impl FrameParser {
     pub fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self::default()
     }
 
     pub fn push(&mut self, bytes: &[u8]) {
+        // Move the unread suffix only when doing so reclaims at least as many
+        // bytes as it copies. Draining a batch of queued frames is linear.
+        if self.head > 0 && self.head >= self.buf.len() - self.head {
+            self.buf.drain(..self.head);
+            self.head = 0;
+        }
         self.buf.extend_from_slice(bytes);
     }
 
@@ -75,25 +90,26 @@ impl FrameParser {
     /// * `Err(FrameError)` — stream was resynchronised (bytes were dropped),
     ///   or a full frame failed CRC; caller should log and continue.
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
-        if self.buf.len() < 2 {
+        let pending = &self.buf[self.head..];
+        if pending.len() < 2 {
             return Ok(None);
         }
-        let len = self.buf[0] as usize;
-        if self.buf[1] as usize != len {
+        let len = pending[0] as usize;
+        if pending[1] as usize != len {
             // The app logs "the 2 bytes are not equal something messed up"
             // and skips forward one byte ("PanicShifted alignement").
-            self.buf.remove(0);
+            self.head += 1;
             return Err(FrameError::Desync);
         }
         if !(6..=MAX_FRAME).contains(&len) {
-            self.buf.remove(0);
+            self.head += 1;
             return Err(FrameError::BadLen);
         }
-        if self.buf.len() < len {
+        if pending.len() < len {
             return Ok(None);
         }
 
-        let frame: Vec<u8> = self.buf[..len].to_vec();
+        let frame = &pending[..len];
         let expect = crc32(&frame[..len - 4]);
         let got = u32::from_be_bytes([
             frame[len - 4],
@@ -101,7 +117,7 @@ impl FrameParser {
             frame[len - 2],
             frame[len - 1],
         ]);
-        self.buf.drain(..len);
+        self.head += len;
 
         if expect != got {
             return Err(FrameError::BadCrc);
@@ -113,8 +129,7 @@ impl FrameParser {
     /// frames arrive too late / out of sync; kept for protocol parity).
     #[allow(dead_code)]
     pub fn skip(&mut self, n: usize) {
-        let n = n.min(self.buf.len());
-        self.buf.drain(..n);
+        self.head += n.min(self.buf.len() - self.head);
     }
 }
 
@@ -131,6 +146,12 @@ mod tests {
     fn crc_matches_python_zlib() {
         let d = [0x0A, 0x0A, 0x50, 0x49, 0x4E, 0x47];
         assert_eq!(crc32(&d), 0x68ED9531);
+    }
+
+    #[test]
+    #[should_panic(expected = "payload exceeds one-byte frame length")]
+    fn encoder_rejects_payload_above_249_bytes() {
+        encode_frame(&[0; 250]);
     }
 
     #[test]
@@ -172,6 +193,57 @@ mod tests {
         p.push(&wire);
         assert_eq!(p.next_frame().unwrap().unwrap().as_slice(), PING_PAYLOAD);
         assert!(p.next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn draining_one_frame_does_not_shift_the_unread_batch() {
+        // Socket reads can coalesce many short frames. Consuming the prefix
+        // must not memmove the entire suffix once per frame.
+        let mut p = FrameParser::new();
+        p.push(&PING_WIRE.repeat(100));
+        let last = std::ptr::from_ref(p.buf.last().unwrap());
+        assert_eq!(p.next_frame(), Ok(Some(PING_PAYLOAD.to_vec())));
+        assert_eq!(
+            std::ptr::from_ref(p.buf.last().unwrap()),
+            last,
+            "unread tail moved"
+        );
+    }
+
+    #[test]
+    fn split_and_coalesced_stream_yields_the_same_frames_and_errors() {
+        let max_payload = vec![0xA5; 249];
+        let max_frame = encode_frame(&max_payload);
+        assert_eq!(&max_frame[..2], &[255, 255]);
+        let mut bad = PING_WIRE.to_vec();
+        *bad.last_mut().unwrap() ^= 1;
+        let wire = [&[0xF0][..], PING_WIRE, &bad, &max_frame, PING_WIRE].concat();
+        let expected = [
+            Err(FrameError::Desync),
+            Ok(PING_PAYLOAD.to_vec()),
+            Err(FrameError::BadCrc),
+            Ok(max_payload),
+            Ok(PING_PAYLOAD.to_vec()),
+        ];
+        let check = |chunks: &[&[u8]]| {
+            let mut p = FrameParser::new();
+            let mut result = Vec::new();
+            for chunk in chunks {
+                p.push(chunk);
+                loop {
+                    match p.next_frame() {
+                        Ok(Some(frame)) => result.push(Ok(frame)),
+                        Err(e) => result.push(Err(e)),
+                        Ok(None) => break,
+                    }
+                }
+            }
+            assert_eq!(result, expected);
+        };
+        for split in 0..=wire.len() {
+            check(&[&wire[..split], &wire[split..]]);
+        }
+        check(&wire.chunks(1).collect::<Vec<_>>());
     }
 
     #[test]

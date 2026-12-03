@@ -1,8 +1,8 @@
 //! Field guide — practical, home-mechanic explanations for every data point,
 //! used by the Help overlay and the "Inspect Sensor" popup (Enter on a cell).
 //!
-//! Ranges assume a healthy mid-90s Toyota (1KZ-TE diesel HiAce and petrol
-//! siblings covered); where diesel vs petrol differ it is called out.
+//! Examples describe typical petrol-engine signals, not model-specific limits or
+//! a calibration of the 1KZ-TE diesel. Consult the manual for the actual ECU.
 
 use crate::proto::opcodes::GaugeCode;
 
@@ -22,20 +22,20 @@ pub const GUIDE: &[SensorGuide] = &[
         code: GaugeCode::Rpm,
         title: "Engine Speed (RPM)",
         measures: "Engine revolutions per minute, picked up from the ignition/starter pulse (crank angle signal) and reported by the ECU.",
-        normal: "Cold fast-idle: 900-1200. Warm idle: ~750-850. Highway cruise: 1800-2800. Redline (1KZ-TE diesel): ~4400-4800 (petrol versions higher).",
+        normal: "Compare with the tachometer once warm. Idle targets and maximum engine speeds are engine-specific; the displayed RPM limit is a configurable warning, not the vehicle redline.",
         abnormal: "Hunting/fluctuating idle: vacuum leak, carboned-up IAC valve, or air in the fuel (diesel). Won't settle to idle: misadjusted TPS or dashpot. Sags under load: fuel starvation or boost/EGR issue.",
     },
     SensorGuide {
         code: GaugeCode::Injector,
         title: "Injector Pulse Width",
-        measures: "How long the ECU holds each injector open per firing (milliseconds) — i.e. the ECU's fuel command.",
+        measures: "On a compatible petrol ECU, the commanded injector pulse duration in milliseconds. A diesel pump-control signal is not a calibrated injector flow measurement.",
         normal: "Idle: ~1.5-2.5 ms. Light cruise: 2-4 ms. Hard acceleration / hill: 5-8+ ms. Cold start: higher until warm.",
         abnormal: "High at idle: over-fuelling (cold-start injector stuck, failing coolant-temp sensor reading cold, high fuel pressure, leaking injector). Low under load: weak pump, clogged filter, vacuum leak (petrol) or air leak (diesel). Compare across similar conditions, not absolute numbers.",
     },
     SensorGuide {
         code: GaugeCode::Ignition,
         title: "Ignition Timing",
-        measures: "Spark advance from the distributor pickup, degrees before top-dead-centre (petrol engines). On the diesel it reflects the injection-pump timing signal.",
+        measures: "Timing value calculated from the ECU byte and the configured offset. Do not assume a diesel ECU reports pump timing on this channel.",
         normal: "Idle: 8-15° BTDC (petrol). Cruise: 25-35° BTDC. Note: the app/tool adds your distributor offset setting — set it in config if base timing was checked with a light.",
         abnormal: "Base timing wrong: distributor installed a tooth out or timing light check overdue. Big retard under load: knock control pulling timing (bad fuel, carbon, overheat) or knock sensor issue. Erratic: worn distributor bushings or pickup.",
     },
@@ -77,16 +77,16 @@ pub const GUIDE: &[SensorGuide] = &[
     SensorGuide {
         code: GaugeCode::O2Bank1,
         title: "Oxygen Sensor Feedback #1 (O2 / VF1)",
-        measures: "Mixture feedback: how much richer/leaner than stoichiometric the exhaust is, per the main O2 sensor (± percent). The Toyota VF1 voltage is the same story in volts.",
+        measures: "The ECU’s bank-1 mixture feedback channel, scaled to a percentage. It is neither a wideband air/fuel reading nor the separate VF1 voltage.",
         normal: "Swings rich/lean about once a second at warm cruise (±10-20%), settles near 0 at steady state. VF1 voltage around 2.5 V ± 1 V at cruise.",
-        abnormal: "Stuck lean (+15-20% constantly): vacuum leak, weak fuel pressure, dirty injectors — or dead sensor. Stuck rich: high fuel pressure, leaking injector, or sensor poisoned (silicone/coolant). No swing, fixed mid-value: likely open circuit or lazy sensor — replace.",
+        abnormal: "A fixed value may mean open-loop operation or an unsupported channel. Check the ECU mode and vehicle-specific service data before diagnosing the sensor.",
     },
     SensorGuide {
         code: GaugeCode::O2Bank2,
         title: "Oxygen Sensor Feedback #2",
-        measures: "Second O2 sensor / bank — same as #1 for V-engines or post-cat monitoring.",
+        measures: "Second feedback channel if the ECU provides it. The adapter value alone does not identify the physical sensor or its location.",
         normal: "Same behaviour as #1: oscillates at warm cruise, settles at steady state.",
-        abnormal: "Reads differ wildly from #1: bank-to-bank mixture problem (injector balance, intake leak on one bank). Stuck while #1 swings: that sensor is dead. Not fitted on many 4-cyl vans — ignore if dead flat.",
+        abnormal: "A flat or missing second channel can be normal on an ECU that does not report it. Identify the bank and operating mode in the service manual before comparing it with bank 1.",
     },
     SensorGuide {
         code: GaugeCode::Bs1,
@@ -147,9 +147,9 @@ pub const GUIDE: &[SensorGuide] = &[
     SensorGuide {
         code: GaugeCode::Tc,
         title: "TC — Diagnostic Terminal",
-        measures: "Toyota TC terminal: the classic 'check timing' pin used to put the ECU in base-timing/service mode.",
+        measures: "Voltage reported on the adapter’s TC channel. Pin function varies with the ECU; the displayed reading is not an instruction to bridge diagnostic terminals.",
         normal: "Static voltage until service mode is invoked.",
-        abnormal: "Noisy readings usually mean the reader box, not the van. Nothing here breaks engines — don't chase it.",
+        abnormal: "Check the adapter setup and the wiring diagram for your exact model before interpreting this channel.",
     },
     SensorGuide {
         code: GaugeCode::Ecu,
@@ -173,6 +173,7 @@ pub fn search(query: &str) -> Vec<&'static SensorGuide> {
         .filter(|g| {
             g.title.to_lowercase().contains(&q)
                 || g.measures.to_lowercase().contains(&q)
+                || g.normal.to_lowercase().contains(&q)
                 || g.abnormal.to_lowercase().contains(&q)
         })
         .collect()
@@ -201,6 +202,13 @@ mod tests {
         ] {
             assert!(guide(code).is_some(), "missing guide for {code:?}");
         }
+    }
+
+    #[test]
+    fn search_matches_the_normal_range_text_too() {
+        // A pasted sentence from the sensor’s "normal" row should find its entry.
+        let g = guide(GaugeCode::Rpm).unwrap();
+        assert!(search(g.normal).iter().any(|entry| entry.code == g.code));
     }
 
     #[test]

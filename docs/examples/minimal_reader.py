@@ -45,7 +45,7 @@ def parse(buffer: bytearray):
             del buffer[0]
             continue
         n = buffer[0]
-        if not 6 <= n <= 2048:
+        if n < 6:  # the one-byte length already bounds n to 255
             del buffer[0]
             continue
         if len(buffer) < n:
@@ -83,8 +83,13 @@ def decode(op: int, payload: bytes):
     """Decode one payload → (label, human string) or None."""
     if op == 12:
         return ("PING", "ping ok")
-    if not (65 <= op <= 77 or op == 83):
-        return (f"OP{op}", f"{payload.hex(' ')}")
+    if op == 83:
+        return ("ASYNC", "auxiliary channels")
+    if not 65 <= op <= 77:
+        # Config replies can include private settings. Don't print their contents.
+        return (f"OP{op}", f"{len(payload)} bytes")
+    if len(payload) < 2:
+        return None
     raw = payload[1]
     if op == 66:
         return ("INJ", f"{raw * 0.125:.2f} ms")
@@ -93,7 +98,7 @@ def decode(op: int, payload: bytes):
     if op == 68:
         return ("IAC", f"{raw / 2.55:.0f} %")
     if op == 69:
-        return ("RPM", "0 (stopped)" if raw == 75 else f"{raw * 25}")
+        return ("RPM", "0 (stopped)" if raw == 3 else f"{raw * 25}")
     if op == 71:
         return ("ECT", f"raw {raw} (table lookup: table[255-raw] °C)")
     if op == 72:
@@ -111,10 +116,11 @@ def decode(op: int, payload: bytes):
 
 def async_bits(payload: bytes):
     """Extract the async block if present (battery etc.) — guide §8."""
-    if len(payload) < 18:
+    if not payload or not (65 <= payload[0] <= 77 or payload[0] == 83):
         return None
+
     def be16(i):
-        return (payload[i] << 8) | payload[i + 1]
+        return int.from_bytes(payload[i:i + 2], "big") if i + 1 < len(payload) else 0xffff
     batt = be16(2)
     vf1 = be16(14)
     warn = payload[12:14]
@@ -123,8 +129,8 @@ def async_bits(payload: bytes):
         parts.append(f"batt {interp(BATTERY_CURVE, batt) * 1.0246913:.2f} V")
     if vf1 != 0xFFFF:
         parts.append(f"VF1 {vf1 * 5 / 1024:.2f} V")
-    if warn != b"\xff\xff" and warn != b"\x00\x00":
-        parts.append(f"WARN({warn[0] or warn[1]})")
+    if len(warn) == 2 and warn not in (b"\xff\xff", b"\x00\x00"):
+        parts.append(f"WARN({1 if warn[0] else 2})")
     return "  ".join(parts) or None
 
 
@@ -132,47 +138,61 @@ def async_bits(payload: bytes):
 
 
 def run(mac: str, channel: int) -> None:
-    sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM,
-                         socket.BTPROTO_RFCOMM)
-    sock.connect((mac, channel))
-    print(f"connected to {mac} (channel {channel})")
-    sock.sendall(make_frame(b"PING"))
+    with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM) as sock:
+        sock.settimeout(PING_INTERVAL_S)
+        sock.connect((mac, channel))
+        print(f"connected to {mac} (channel {channel})")
+        buf = bytearray()
+        next_ping = time.monotonic()
+        while True:
+            now = time.monotonic()
+            if now >= next_ping:
+                sock.sendall(make_frame(b"PING"))
+                next_ping = now + PING_INTERVAL_S
+            sock.settimeout(max(0.001, next_ping - time.monotonic()))
+            try:
+                chunk = sock.recv(4096)
+            except socket.timeout:
+                continue  # let the keepalive run even when the adapter is silent
+            if not chunk:
+                raise ConnectionError("adapter closed the link")
+            buf.extend(chunk)
+            for payload in parse(buf):
+                if not payload:
+                    continue
+                decoded = decode(payload[0], payload)
+                if decoded is None:
+                    continue
+                bits = async_bits(payload)
+                line = f"{decoded[0]:>4}: {decoded[1]}"
+                print(f"{line}   [{bits}]" if bits else line)
 
-    buf = bytearray()
-    last_ping = time.monotonic()
-    while True:
-        if time.monotonic() - last_ping > PING_INTERVAL_S:
-            sock.sendall(make_frame(b"PING"))
-            last_ping = time.monotonic()
-        chunk = sock.recv(4096)
-        if not chunk:
-            raise ConnectionError("adapter closed the link")
-        buf += chunk
-        for payload in parse(buf):
-            decoded = decode(payload[0], payload)
-            bits = async_bits(payload)
-            line = f"{decoded[0]:>4}: {decoded[1]}"
-            if bits:
-                line += f"   [{bits}]"
-            print(line)
 
-
-def main() -> None:
-    if len(sys.argv) < 2:
+def main() -> int:
+    if len(sys.argv) not in (2, 3):
         print(__doc__)
-        sys.exit(2)
+        return 2
     mac = sys.argv[1]
-    channel = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    try:
+        channel = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+        if not 1 <= channel <= 30:
+            raise ValueError
+    except ValueError:
+        print("RFCOMM channel must be 1–30", file=sys.stderr)
+        return 2
     attempts = 0
     while attempts < RECONNECT_ATTEMPTS:
         try:
             run(mac, channel)
-        except (OSError, ConnectionError) as e:
+            return 0
+        except OSError as e:
             attempts += 1
-            print(f"connection lost: {e} — retry {attempts}/{RECONNECT_ATTEMPTS}")
-            time.sleep(RECONNECT_DELAY_S)
+            print(f"attempt {attempts}/{RECONNECT_ATTEMPTS}: {e}")
+            if attempts < RECONNECT_ATTEMPTS:
+                time.sleep(RECONNECT_DELAY_S)
     print("giving up — is the adapter powered and paired?")
+    return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

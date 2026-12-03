@@ -2,8 +2,11 @@
 """Resolve X/I.java (view id) or X/M.java (string) obfuscated fields using public.xml."""
 import re, sys, xml.etree.ElementTree as ET
 
-SRC = "/opt/data/projects/toyobd1-tui/decompiled/sources"
-PUB = "/opt/data/projects/toyobd1-tui/decompiled/resources/res/values/public.xml"
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parents[2] / "decompiled"
+SRC = BASE / "sources"
+PUB = BASE / "resources/res/values/public.xml"
 
 # public.xml: id hex -> (type, name)
 pub = {}

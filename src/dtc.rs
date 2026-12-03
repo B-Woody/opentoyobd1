@@ -1,11 +1,11 @@
 //! Toyota OBD1 CEL / diagnostic code descriptions.
 //!
-//! Extracted from the app (`Z/f.java` = stored codes, gauge 203; `Z/g.java` =
-//! live codes, gauge 204) — see `tools/analysis/04-trip-fuel-dtc-config.md` §2.2
+//! Extracted from the app (`Z/f.java` = early code set, gauge 203; `Z/g.java` =
+//! standard code set, gauge 204) — see `tools/analysis/04-trip-fuel-dtc-config.md` §2.2
 //! and PROTOCOL.md §5.5. Codes not present here are displayed by number.
 
-/// Stored codes (type 203, `cel_early_err_N`) — the early/flash-style set.
-pub const STORED: &[(u16, &str)] = &[
+/// Early codes (type 203, `cel_early_err_N`).
+const EARLY: &[(u16, &str)] = &[
     (1, "Normal Condition"),
     (2, "Air Flow Meter signal"),
     (3, "Ignition signal"),
@@ -22,8 +22,8 @@ pub const STORED: &[(u16, &str)] = &[
     (14, "Turbocharger (TC) pressure"),
 ];
 
-/// Live codes (type 204, `cel_err_N`).
-pub const LIVE: &[(u16, &str)] = &[
+/// Standard codes (type 204, `cel_err_N`).
+const STANDARD: &[(u16, &str)] = &[
     (11, "Engine control module (ECM) power supply"),
     (12, "Engine speed (RPM) sensor - circuit"),
     (13, "Engine speed (RPM) sensor - above 1000 rpm"),
@@ -62,19 +62,10 @@ pub const LIVE: &[(u16, &str)] = &[
     (85, "TCM communication"),
 ];
 
-/// Describe a code. `stored` selects which table to search first; the other
-/// table is tried as fallback (the two code sets overlap on some numbers).
-pub fn describe(stored: bool, code: u16) -> Option<&'static str> {
-    let (first, second) = if stored {
-        (STORED, LIVE)
-    } else {
-        (LIVE, STORED)
-    };
-    first
-        .iter()
-        .chain(second.iter())
-        .find(|(c, _)| *c == code)
-        .map(|(_, d)| *d)
+/// Only look up codes in the indicated family. A number can mean two different faults.
+pub fn describe(early: bool, code: u16) -> Option<&'static str> {
+    let table = if early { EARLY } else { STANDARD };
+    table.iter().find(|(c, _)| *c == code).map(|(_, d)| *d)
 }
 
 /// Fuel pump is not a status bit on this protocol — it appears as code 78.
@@ -99,9 +90,9 @@ mod tests {
     }
 
     #[test]
-    fn cross_table_fallback() {
-        // 11 exists in both tables; 41 only in the live table.
-        assert!(describe(true, 41).is_some());
-        assert!(describe(false, 2).is_some());
+    fn does_not_guess_from_the_other_code_table() {
+        assert!(describe(true, 41).is_none());
+        assert!(describe(false, 2).is_none());
+        assert_ne!(describe(true, 12), describe(false, 12));
     }
 }

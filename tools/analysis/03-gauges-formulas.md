@@ -1,6 +1,6 @@
 # TOYOBD1 gauge catalog — exact value math (from decompiled classes.dex)
 
-Source: `/opt/data/projects/toyobd1-tui/decompiled/sources` (jadx output of `zfapps.toyobd1` APK, R8-obfuscated).
+Source: `decompiled/sources` (jadx output of `zfapps.toyobd1` APK, R8-obfuscated).
 Every formula below is quoted from the decompiled Java with `File.java:line`. Items are tagged **CONFIRMED**
 (code read directly, arithmetic unambiguous) or **INFERRED** (physical meaning/units deduced from context,
 resource strings, or downstream usage — flagged so the Rust port can revisit).

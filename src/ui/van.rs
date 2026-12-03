@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 
 const W: usize = 48;
 const H: usize = 8;
+pub(super) const PANEL_WIDTH: u16 = W as u16 + 2;
 
 // palette — light-blue body and dark chunky wheels, like the reference drawing
 const OUTLINE: Color = Color::Rgb(64, 88, 128);
@@ -116,9 +117,8 @@ fn draw_rows(app: &App) -> Vec<Vec<(char, Style)>> {
 }
 
 /// Render the van as styled lines for the current app state.
-pub fn van_lines(app: &App) -> Vec<Line<'static>> {
+pub fn van_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let speed = app.channel_value(GaugeCode::Speed).unwrap_or(0.0);
-    let rpm = app.channel_value(GaugeCode::Rpm).unwrap_or(0.0);
     let rows = draw_rows(app);
 
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -129,42 +129,38 @@ pub fn van_lines(app: &App) -> Vec<Line<'static>> {
         out.push(Line::from(""));
     }
 
-    // van rows + FIGlet wordmark riding alongside (rows 1-4)
-    let figlet = crate::ui::art::figlet_small_lines();
+    // Start the wordmark beside the first window, never wrap or crop it.
+    const GAP: &str = "   ";
+    let space = width.saturating_sub((W + GAP.len()) as u16);
+    let mut wordmark = crate::ui::art::figlet_small_lines(space).into_iter();
     for (y, row) in rows.iter().enumerate() {
-        let with_figlet = (1..=5).contains(&y);
-        let mut spans = spans_from_row(row, !with_figlet);
-        if with_figlet {
-            spans.push(Span::raw("   "));
-            if let Some(fl) = figlet.get(y - 1) {
-                spans.extend(fl.spans.iter().cloned());
-            }
+        let mark = if y == 0 { None } else { wordmark.next() };
+        let mut spans = spans_from_row(row, mark.is_none());
+        if let Some(line) = mark {
+            spans.push(Span::raw(GAP));
+            spans.extend(line.spans);
         }
         out.push(Line::from(spans));
     }
 
     // vitals strip under the van
-    let rpm_col = if rpm > app.cfg.warnings.rpm_high as f32 {
-        Color::Red
-    } else {
-        Color::Green
-    };
-    let coolant = app.channel_value(GaugeCode::Coolant).unwrap_or(0.0);
-    let cool_col = if coolant >= app.cfg.warnings.coolant_high_c {
-        Color::Red
-    } else {
-        Color::Green
+    let vital = |code, prefix: &str, width: usize| {
+        let reading = app.channel_value(code);
+        let value = crate::ui::fmt_value(code, &app.cfg, reading.unwrap_or(f32::NAN));
+        let style = if code == GaugeCode::Speed && reading.is_some() {
+            Style::new().fg(Color::White).bold()
+        } else {
+            crate::ui::cell_style(app, code, reading.is_none())
+        };
+        Span::styled(format!("{prefix}{value:>width$}"), style)
     };
     out.push(Line::from(vec![
         Span::raw("     "),
-        Span::styled(
-            format!("{speed:>3.0} km/h"),
-            Style::new().fg(Color::White).bold(),
-        ),
+        vital(GaugeCode::Speed, "", 8),
         Span::raw("   "),
-        Span::styled(format!("{rpm:>4.0} rpm"), Style::new().fg(rpm_col)),
+        vital(GaugeCode::Rpm, "", 8),
         Span::raw("   "),
-        Span::styled(format!("ECT {coolant:>3.0}°C"), Style::new().fg(cool_col)),
+        vital(GaugeCode::Coolant, "ECT ", 5),
     ]));
 
     out
@@ -207,7 +203,7 @@ mod tests {
     use crate::config::Config;
 
     fn render(app: &App) -> Vec<String> {
-        van_lines(app)
+        van_lines(app, 118)
             .iter()
             .map(|l| {
                 l.spans
@@ -236,6 +232,38 @@ mod tests {
         assert!(
             all.contains('▄') && all.contains('▀'),
             "wheel tread should be present"
+        );
+    }
+
+    #[test]
+    fn vitals_distinguish_missing_readings_and_respect_display_units() {
+        let mut app = App::new(Config::default(), true);
+        let vitals = |app: &App| {
+            render(app)
+                .pop()
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(vitals(&app), "— — ECT —");
+        app.cfg.units.speed_mph = true;
+        app.cfg.units.fahrenheit = true;
+        for (code, value) in [
+            (GaugeCode::Speed, 100.0),
+            (GaugeCode::Rpm, 6000.0),
+            (GaugeCode::Coolant, 100.0),
+        ] {
+            let ch = app.telemetry.channels.get_mut(&code).unwrap();
+            ch.value = value;
+            ch.last_seen = app.t;
+        }
+        assert_eq!(vitals(&app), "62 mph 6000 rpm ECT 212°F");
+        app.t += crate::app::STALE_AFTER_S + 1.0;
+        assert_eq!(
+            vitals(&app),
+            "— — ECT —",
+            "expired readings are not live vitals"
         );
     }
 
