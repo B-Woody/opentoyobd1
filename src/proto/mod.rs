@@ -3,5 +3,6 @@
 //! See PROTOCOL.md at the repo root for the full reverse-engineered spec.
 
 pub mod frame;
-pub mod tables;
+pub mod gauges;
 pub mod opcodes;
+pub mod tables;

@@ -102,16 +102,20 @@ pub enum GaugeCode {
     Bs1 = 111,
     Bs2 = 112,
     Ecu = 113,
-    // Stats frames (opcodes 13/32/34/35)
-    Stats201 = 201,
+    // Stats frames (opcodes 13/32/34/35) + special channels (Z.d novel names)
+    Battery = 201,
+    FanControl = 202,
     CelEvent = 203,
     CelCounter = 204,
-    Stats205 = 205,
-    FuelBlock = 206,
-    Stats207 = 207,
-    Stats208 = 208,
-    Stats209 = 209,
-    Stats210 = 210,
+    Ts = 205,
+    Tt = 206,
+    Vf2 = 207,
+    Ab = 208,
+    Vf1 = 209,
+    Tc = 210,
+    GpsSpeed = 211,
+    FuelConsumption = 212,
+    Gear = 213,
 }
 
 impl GaugeCode {
